@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'app_accents.dart';
+
 /// 旧的默认品牌色，**已经不再是任何地方的默认值**。
 ///
 /// 2026-08 换成博客那套配色后，默认强调色改由 `AppAccents.fallback` 提供
@@ -78,12 +80,12 @@ class AppColors extends ThemeExtension<AppColors> {
   });
 
   static const light = AppColors(
-    bg: Colors.white,
+    bg: Color(0xFFEDEEF2),
     surface: Colors.white,
-    text: Color(0xFF1B1F23),
-    muted: Color(0xFF8B929A),
-    line: Color(0xFFEDEEF0),
-    mediaBg: Color(0xFFF5F6F5),
+    text: Color(0xFF141416),
+    muted: Color(0xFF7B8088),
+    line: Color(0xFFE2E4E9),
+    mediaBg: Color(0xFFE6E8EE),
     warn: Color(0xFFF08A3C),
     warnBg: Color(0xFFFFF4E5),
     danger: Color(0xFFE5484D),
@@ -92,12 +94,12 @@ class AppColors extends ThemeExtension<AppColors> {
   );
 
   static const dark = AppColors(
-    bg: Color(0xFF121212),
-    surface: Color(0xFF1E1F22),
-    text: Color(0xFFECEDEE),
-    muted: Color(0xFF9AA0A6),
-    line: Color(0xFF2C2E33),
-    mediaBg: Color(0xFF26282C),
+    bg: Color(0xFF09090B),
+    surface: Color(0xFF19191D),
+    text: Color(0xFFF4F4F6),
+    muted: Color(0xFF8E9199),
+    line: Color(0xFF2B2C32),
+    mediaBg: Color(0xFF23242A),
     warn: Color(0xFFF59E0B),
     warnBg: Color(0x33F59E0B),
     danger: Color(0xFFEF4444),
@@ -143,9 +145,13 @@ class AppColors extends ThemeExtension<AppColors> {
   /// 按当前强调色派生整套中性色。
   ///
   /// [accent] 传 `ColorScheme.primary`（用户自选主题色或 Android 动态取色）。
+  /// 墨白极简（低饱和灰阶强调色）下保持纯净灰阶底色，不往背景混彩色。
   static AppColors fromAccent(Color accent, Brightness brightness) {
     final isDark = brightness == Brightness.dark;
     final base = isDark ? dark : light;
+    if (AppAccents.isMonochrome(accent)) {
+      return base;
+    }
     return base.copyWith(
       bg: _mix(
         isDark ? _darkBgBase : _lightBgBase,

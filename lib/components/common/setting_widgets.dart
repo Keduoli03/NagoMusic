@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_miuix/miuix.dart';
 
+import '../../app/state/settings_background_state.dart';
 import '../../app/theme/app_icons.dart';
 import '../../app/theme/app_colors.dart';
 import 'app_switch.dart';
@@ -32,40 +34,54 @@ class AppSettingSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = AppColors.of(context);
-    final content = <Widget>[];
-    for (var i = 0; i < children.length; i++) {
-      if (i > 0 && showDividers) {
-        content.add(
-          Divider(height: 0.5, thickness: 0.5, indent: 16, color: c.line),
-        );
-      }
-      content.add(children[i]);
-    }
+    return ValueListenableBuilder<bool>(
+      valueListenable: AppBackgroundSettings.cardGlassEnabled,
+      builder: (context, glassEnabled, _) {
+        final content = <Widget>[];
+        // 液态玻璃分组卡靠舒展留白和字阶分层（对齐 MeowPlayer），不画生硬横线；
+        // 关闭玻璃回到实底卡片时保留淡分割线。
+        final drawDividers = showDividers && !glassEnabled;
+        for (var i = 0; i < children.length; i++) {
+          if (i > 0 && drawDividers) {
+            content.add(
+              Divider(
+                height: 0.5,
+                thickness: 0.5,
+                indent: 18,
+                endIndent: 18,
+                color: c.line.withValues(alpha: 0.55),
+              ),
+            );
+          }
+          content.add(children[i]);
+        }
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (title != null)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(6, 4, 6, 8),
-            child: Text(
-              title!,
-              style: TextStyle(
-                fontSize: 12.5,
-                color: c.muted,
-                fontWeight: FontWeight.w500,
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (title != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
+                child: Text(
+                  title!,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: c.muted,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+            SurfaceCard(
+              padding: EdgeInsets.zero,
+              margin: margin,
+              child: Padding(
+                padding: padding ?? const EdgeInsets.symmetric(vertical: 4),
+                child: Column(children: content),
               ),
             ),
-          ),
-        SurfaceCard(
-          padding: EdgeInsets.zero,
-          margin: margin,
-          child: Padding(
-            padding: padding ?? EdgeInsets.zero,
-            child: Column(children: content),
-          ),
-        ),
-      ],
+          ],
+        );
+      },
     );
   }
 }
@@ -261,11 +277,10 @@ class AppSettingCheckboxTile extends StatelessWidget {
         width: 32,
         child: Align(
           alignment: Alignment.center,
-          child: Checkbox(
+          child: MiuixCheckbox(
             value: value,
+            enabled: onChanged != null,
             onChanged: onChanged == null ? null : (v) => onChanged!(v ?? value),
-            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            visualDensity: VisualDensity.compact,
           ),
         ),
       ),
