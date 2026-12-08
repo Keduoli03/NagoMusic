@@ -119,7 +119,7 @@ class ProfilePage extends StatelessWidget {
               _navTile(
                 context,
                 icon: AppIcons.info,
-                title: '版本信息',
+                title: '关于 NagoMusic',
                 subtitle: '版本号、检查更新与调试日志',
                 route: AppRoutes.versionInfo,
               ),
