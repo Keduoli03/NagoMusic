@@ -4,15 +4,12 @@ import 'package:flutter_miuix/miuix.dart';
 import '../../app/state/settings_background_state.dart';
 import '../../app/theme/app_icons.dart';
 import '../../app/theme/app_colors.dart';
+import '../../app/theme/app_spacing.dart';
 import 'app_switch.dart';
 import 'labeled_slider.dart';
 import 'surface_card.dart';
 
-/// 一组设置项：圆角卡片壳 + 行间 hairline 分隔线 + 可选组标题。
-///
-/// 样式对齐 flutter_template_local 的 `SettingsGroup`。与模板的唯一区别是这里
-/// 画了描边 —— 模板是灰底白卡，靠底色差就能看出卡片；这里页面是纯白，白卡必须
-/// 有描边才看得见。
+/// 带可选组标题的设置卡片，玻璃模式下用留白分隔，实底模式支持行间细线。
 class AppSettingSection extends StatelessWidget {
   final String? title;
   final List<Widget> children;
@@ -75,7 +72,11 @@ class AppSettingSection extends StatelessWidget {
               padding: EdgeInsets.zero,
               margin: margin,
               child: Padding(
-                padding: padding ?? const EdgeInsets.symmetric(vertical: 4),
+                padding:
+                    padding ??
+                    (glassEnabled
+                        ? const EdgeInsets.symmetric(vertical: AppSpacing.xs)
+                        : EdgeInsets.zero),
                 child: Column(children: content),
               ),
             ),

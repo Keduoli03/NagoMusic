@@ -238,6 +238,11 @@ AppLog.instance.e(tag, message, [error, stack]); // 错误：永远记录 + 立�
 
 ### UI and Theming
 
+玻璃面板规则（2026-12-08）
+
+- 设置与「我的」分组复用 `AppSettingSection`。玻璃模式通过行距分组，实底模式遵循调用方的分割线设置。
+- `LiquidGlassSurface` 在同一圆角裁剪区域内先绘制完整底色，再叠加定向柔光。高光淡出的位置也应保留面板与页面的明度差。材质取值统一见 `lib/app/theme/app_glass.dart`。
+
 - Respect existing Material 3 + dynamic color setup in `lib/app/app.dart`.
 - Reuse shared components under `lib/components/` before creating new primitives.
 - Keep theme-dependent colors derived from `Theme.of(context).colorScheme` when possible.

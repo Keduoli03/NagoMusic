@@ -319,15 +319,19 @@ class LiquidGlassSurface extends StatelessWidget {
             ? AppGlass.cardFillColor(context, hasAmbientBackdrop: enableBlur)
             : c.surface);
 
-    Widget inner = DecoratedBox(
-      decoration: BoxDecoration(
-        color: resolvedFill,
-        gradient: enableGlass
-            ? AppGlass.cardTopSheenGradient(brightness)
-            : null,
-        borderRadius: borderRadius,
-      ),
-      child: padding != null ? Padding(padding: padding!, child: child) : child,
+    final content = padding != null
+        ? Padding(padding: padding!, child: child)
+        : child;
+    Widget inner = ColoredBox(
+      color: resolvedFill,
+      child: enableGlass
+          ? DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: AppGlass.cardTopSheenGradient(brightness),
+              ),
+              child: content,
+            )
+          : content,
     );
 
     if (enableGlass && enableBlur && blurSigma > 0) {
