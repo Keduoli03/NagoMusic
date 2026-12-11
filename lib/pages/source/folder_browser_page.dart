@@ -3,36 +3,41 @@ import 'package:nagomusic/app/theme/app_icons.dart';
 import 'package:path/path.dart' as p;
 import 'package:signals/signals_flutter.dart';
 
-import '../../../app/router/app_page_route.dart';
-import '../../../app/services/block_list_service.dart';
-import '../../../app/services/db/dao/song_dao.dart';
-import '../../../app/services/log/log.dart';
-import '../../../app/services/webdav/webdav_source_repository.dart';
-import '../../../components/index.dart';
-import '../folder_info.dart';
-import '../folder_songs_page.dart';
-import 'webdav_edit_page.dart';
+import '../../app/router/app_page_route.dart';
+import '../../app/services/block_list_service.dart';
+import '../../app/services/db/dao/song_dao.dart';
+import '../../components/index.dart';
+import 'folder_info.dart';
+import 'folder_songs_page.dart';
 
-class WebDavFolderBrowser extends StatefulWidget {
-  final String sourceId;
-  final String sourceName;
-
-  const WebDavFolderBrowser({
+/// 文件夹列表页：本地音乐和 WebDAV 各音源共用。
+///
+/// 区别只在参数：本地音乐用固定的 [blockedKey]（`blocked_folders`）和自带的
+/// 设置页，WebDAV 每个音源一个屏蔽列表键，设置动作由调用方传入。
+class FolderBrowserPage extends StatefulWidget {
+  const FolderBrowserPage({
     super.key,
     required this.sourceId,
     required this.sourceName,
+    required this.blockedKey,
+    required this.emptyText,
+    this.folderIcon = AppIcons.folder,
+    this.onOpenSettings,
   });
 
+  final String sourceId;
+  final String sourceName;
+  final String blockedKey;
+  final String emptyText;
+  final IconData folderIcon;
+  final Future<void> Function()? onOpenSettings;
+
   @override
-  State<WebDavFolderBrowser> createState() => _WebDavFolderBrowserState();
+  State<FolderBrowserPage> createState() => _FolderBrowserPageState();
 }
 
-class _WebDavFolderBrowserState extends State<WebDavFolderBrowser>
-    with SignalsMixin {
-  static const String _logTag = 'WebDavFolderBrowser';
-
+class _FolderBrowserPageState extends State<FolderBrowserPage> with SignalsMixin {
   final SongDao _songDao = SongDao();
-  final WebDavSourceRepository _repo = WebDavSourceRepository.instance;
 
   late final _folders = createSignal<List<FolderInfo>>([]);
   late final _isLoading = createSignal(true);
@@ -61,48 +66,37 @@ class _WebDavFolderBrowserState extends State<WebDavFolderBrowser>
       _isLoading.value = true;
     }
     final songs = await _songDao.fetchAll(sourceId: widget.sourceId);
-    final blockedKey = 'blocked_folders_${widget.sourceId}';
-    final blocked = await BlockListService.instance.load(blockedKey);
+    final blocked = await BlockListService.instance.load(widget.blockedKey);
 
     if (mounted) {
       _blockedFolders.value = blocked;
     }
 
-    final Map<String, int> folderCounts = {};
-
+    final folderCounts = <String, int>{};
     for (final song in songs) {
-      if (song.uri == null) continue;
-      // WebDAV paths might be URLs or absolute paths.
-      // We group by parent directory.
-      var dir = p.dirname(song.uri!).replaceAll('\\', '/');
-
-      // Basic normalization to avoid trailing slashes if any (dirname usually handles it)
+      final uri = song.uri;
+      if (uri == null) continue;
+      // 本地路径和 WebDAV 地址都按父目录分组。
+      var dir = p.dirname(uri).replaceAll('\\', '/');
       if (dir.endsWith('/') && dir.length > 1) {
         dir = dir.substring(0, dir.length - 1);
       }
-
       if (blocked.contains(dir)) continue;
-
       folderCounts[dir] = (folderCounts[dir] ?? 0) + 1;
     }
 
-    final List<FolderInfo> list = folderCounts.entries.map((e) {
-      final path = e.key;
-      // Use basename for display, or full path if it's root
+    final list = folderCounts.entries.map((entry) {
+      final path = entry.key;
       var name = p.basename(path);
       if (name.isEmpty) name = path;
       if (name.isEmpty) name = '/';
-
-      // If it looks like a URL, we might want to decode it
+      // WebDAV 目录名可能是百分号编码的。
       try {
         name = Uri.decodeComponent(name);
       } catch (_) {}
-
-      return FolderInfo(id: path, name: name, count: e.value);
-    }).toList();
-
-    // Sort by name
-    list.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+      return FolderInfo(id: path, name: name, count: entry.value);
+    }).toList()
+      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
 
     if (mounted) {
       _folders.value = list;
@@ -111,29 +105,11 @@ class _WebDavFolderBrowserState extends State<WebDavFolderBrowser>
   }
 
   Future<void> _openSettings() async {
-    final sources = await _repo.loadSources();
-    try {
-      final source = sources.firstWhere((s) => s.id == widget.sourceId);
-      if (!mounted) return;
-
-      final changed = await Navigator.push<bool>(
-        context,
-        buildAppPageRoute((_) => WebDavEditPage(source: source)),
-      );
-      if (!mounted) return;
-      if (changed == true) {
-        _loadFolders();
-      }
-    } catch (e, s) {
-      AppLog.instance.w(
-        _logTag,
-        '加载WebDAV源设置失败，sourceId=${widget.sourceId}',
-        e,
-        s,
-      );
-      if (!mounted) return;
-      AppToast.show(context, '无法加载设置');
-    }
+    final action = widget.onOpenSettings;
+    if (action == null) return;
+    await action();
+    if (!mounted) return;
+    await _loadFolders();
   }
 
   @override
@@ -145,11 +121,12 @@ class _WebDavFolderBrowserState extends State<WebDavFolderBrowser>
         backgroundColor: Colors.transparent,
         elevation: 0,
         actions: [
-          IconButton(
-            icon: const Icon(AppIcons.settings),
-            tooltip: '设置',
-            onPressed: _openSettings,
-          ),
+          if (widget.onOpenSettings != null)
+            IconButton(
+              icon: const Icon(AppIcons.settings),
+              tooltip: '设置',
+              onPressed: _openSettings,
+            ),
         ],
       ),
       body: Watch.builder(
@@ -165,7 +142,7 @@ class _WebDavFolderBrowserState extends State<WebDavFolderBrowser>
           final itemCount = folders.length + headerCount;
 
           if (itemCount == 0) {
-            return const Center(child: Text('此源没有歌曲或文件夹'));
+            return Center(child: Text(widget.emptyText));
           }
 
           return ListView.separated(
@@ -178,7 +155,7 @@ class _WebDavFolderBrowserState extends State<WebDavFolderBrowser>
             itemBuilder: (context, index) {
               if (hasBlocked && index == 0) {
                 return BlockedFoldersEntryCard(
-                  blockListKey: 'blocked_folders_${widget.sourceId}',
+                  blockListKey: widget.blockedKey,
                   blocked: blocked.toList(),
                   onChanged: _loadFolders,
                 );
@@ -186,14 +163,14 @@ class _WebDavFolderBrowserState extends State<WebDavFolderBrowser>
 
               final folder = folders[index - headerCount];
               return SourceTile(
-                icon: AppIcons.folderOpen, // Different icon for WebDAV maybe?
+                icon: widget.folderIcon,
                 title: folder.name,
                 subtitle: '${folder.count} 首歌曲',
                 actions: [],
                 onLongPress: () {
                   showBlockFolderSheet(
                     context,
-                    blockListKey: 'blocked_folders_${widget.sourceId}',
+                    blockListKey: widget.blockedKey,
                     folderId: folder.id,
                     folderName: folder.name,
                     onBlocked: _loadFolders,

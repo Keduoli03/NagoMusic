@@ -19,14 +19,13 @@ import '../../app/services/player_service.dart';
 import '../../app/services/webdav/webdav_music_service.dart';
 import '../../app/services/webdav/webdav_source_repository.dart';
 import '../../components/index.dart';
+import 'folder_browser_page.dart';
 import 'folder_songs_page.dart';
 import 'cloud_drive/cloud_drive_edit_page.dart';
-import 'local/local_folder_browser.dart';
 import 'local_source_settings_page.dart';
 import 'navidrome/navidrome_edit_page.dart';
 import 'source_add_page.dart';
 import 'webdav/webdav_edit_page.dart';
-import 'webdav/webdav_folder_browser.dart';
 import '../../app/services/scan_types.dart';
 import '../../app/services/source_visibility_repository.dart';
 
@@ -760,7 +759,20 @@ class _SourcePageState extends State<SourcePage> with SignalsMixin {
     if (source.type == SourceType.local) {
       await Navigator.push(
         context,
-        buildAppPageRoute((_) => const LocalFolderBrowser()),
+        buildAppPageRoute(
+          (_) => FolderBrowserPage(
+            sourceId: 'local',
+            sourceName: '本地音乐',
+            blockedKey: 'blocked_folders',
+            emptyText: '没有本地音乐文件夹',
+            onOpenSettings: () async {
+              await Navigator.push(
+                context,
+                buildAppPageRoute((_) => const LocalSourceSettingsPage()),
+              );
+            },
+          ),
+        ),
       );
     } else if (source.type == SourceType.navidrome ||
         source.type == SourceType.cloudDrive) {
@@ -778,8 +790,14 @@ class _SourcePageState extends State<SourcePage> with SignalsMixin {
       await Navigator.push(
         context,
         buildAppPageRoute(
-          (_) =>
-              WebDavFolderBrowser(sourceId: source.id, sourceName: source.name),
+          (_) => FolderBrowserPage(
+            sourceId: source.id,
+            sourceName: source.name,
+            blockedKey: 'blocked_folders_${source.id}',
+            emptyText: '此源没有歌曲或文件夹',
+            folderIcon: AppIcons.folderOpen,
+            onOpenSettings: () => _openWebDavSetting(source),
+          ),
         ),
       );
     }
