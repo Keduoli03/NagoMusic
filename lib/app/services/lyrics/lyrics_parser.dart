@@ -11,16 +11,23 @@ class ParsedLyricLine {
 }
 
 class LyricsParser {
-  static bool _hasHan(String text) => RegExp(r'[\u4E00-\u9FFF]').hasMatch(text);
-  static bool _hasKana(String text) =>
-      RegExp(r'[\u3040-\u30FF]').hasMatch(text);
-  static bool _hasHangul(String text) =>
-      RegExp(r'[\uAC00-\uD7AF]').hasMatch(text);
-  static bool _hasLatin(String text) => RegExp(r'[A-Za-z]').hasMatch(text);
+  static final _basicHan = RegExp(r'[\u4E00-\u9FFF]');
+  static final _basicKana = RegExp(r'[\u3040-\u30FF]');
+  static final _basicHangul = RegExp(r'[\uAC00-\uD7AF]');
+  static final _lineBreak = RegExp(r'\r?\n');
+  static final _lrcTime = RegExp(r'\[(\d{1,4}):(\d{2})(?:\.(\d{1,3}))?\]');
+  static final _metadataTag = RegExp(r'^\[(ti|ar|al|by|offset):');
+  static final _translationSeparator = RegExp(r'\s+(?:/|\|)\s+');
+  static final _typographicSpace = RegExp(
+    r'[\u00A0\u1680\u2000-\u200B\u202F\u205F\u2060\u3000]',
+  );
+  static final _repeatedSpace = RegExp(r'\s{2,}');
 
   static bool _isHanOnly(String text) {
-    if (!_hasHan(text)) return false;
-    return !_hasLatin(text) && !_hasKana(text) && !_hasHangul(text);
+    if (!_basicHan.hasMatch(text)) return false;
+    return !_latinLetter.hasMatch(text) &&
+        !_basicKana.hasMatch(text) &&
+        !_basicHangul.hasMatch(text);
   }
 
   static bool _isTranslationCandidate(String mainText, String nextText) {
@@ -33,20 +40,6 @@ class LyricsParser {
   // real music, so a small tolerance safely pairs an original line with a
   // translation line whose timestamp was rounded slightly differently.
   static const int _mergeToleranceMs = 30;
-
-  static int _findMergeTargetIndex(
-    List<fl.LyricLine> modelLines,
-    Duration start,
-  ) {
-    final ms = start.inMilliseconds;
-    final exact = modelLines.lastIndexWhere(
-      (l) => l.start.inMilliseconds == ms,
-    );
-    if (exact != -1) return exact;
-    return modelLines.lastIndexWhere(
-      (l) => (l.start.inMilliseconds - ms).abs() <= _mergeToleranceMs,
-    );
-  }
 
   /// Merge a second line that shares (or nearly shares) the timestamp of an
   /// existing line. By universal LRC convention the first line at a timestamp
@@ -145,8 +138,7 @@ class LyricsParser {
   }) {
     String mainText = fullText;
     String? transText;
-    final splitReg = RegExp(r'\s+(?:/|\|)\s+');
-    final match = splitReg.firstMatch(fullText);
+    final match = _translationSeparator.firstMatch(fullText);
     if (match != null) {
       mainText = fullText.substring(0, match.start).trim();
       transText = fullText.substring(match.end).trim();
@@ -159,37 +151,18 @@ class LyricsParser {
       // inline original/translation separator. Several of them are visually
       // indistinguishable from U+2009, so accepting only one code point makes
       // the translation silently become part of the main lyric text.
-      final typographicSpaces = RegExp(
-        r'[\u00A0\u1680\u2000-\u200B\u202F\u205F\u2060\u3000]',
-      ).allMatches(fullText).toList();
-      int splitIdx = -1;
-      if (typographicSpaces.isNotEmpty) {
-        splitIdx = typographicSpaces.last.start;
-      } else {
-        final multiSpaceReg = RegExp(r'\s{2,}');
-        final all = multiSpaceReg.allMatches(fullText).toList();
-        if (all.isNotEmpty) {
-          splitIdx = all.last.start;
-        } else {
-          // Inline bilingual line separated by a SINGLE space, e.g.
-          // "\u6ef2\u3093\u3067\u3044\u308b\u308f \u6726\u80e7\u4f9d\u65e7" or "\u6d99\u304c tok tok tok \u6cea\u6c34\u6ee1\u895f" \u2014 the
-          // trailing pure-Chinese run is the translation of a foreign original.
-          splitIdx = _inlineChineseSplitIndex(fullText);
-        }
-      }
+      final splitIdx =
+          _typographicSpace.allMatches(fullText).lastOrNull?.start ??
+          _repeatedSpace.allMatches(fullText).lastOrNull?.start ??
+          _inlineChineseSplitIndex(fullText);
       if (splitIdx >= 0) {
         final left = fullText.substring(0, splitIdx).trim();
         final right = fullText.substring(splitIdx + 1).trim();
-        final han = RegExp(r'[\u4E00-\u9FFF]');
-        final kana = RegExp(r'[\u3040-\u30FF]');
-        final latin = RegExp(r'[A-Za-z]');
-        final leftOnlyHan =
-            han.hasMatch(left) && !kana.hasMatch(left) && !latin.hasMatch(left);
-        final rightOnlyHan =
-            han.hasMatch(right) &&
-            !kana.hasMatch(right) &&
-            !latin.hasMatch(right);
-        if (leftOnlyHan && rightOnlyHan) {
+        bool onlyHan(String text) =>
+            _basicHan.hasMatch(text) &&
+            !_basicKana.hasMatch(text) &&
+            !_latinLetter.hasMatch(text);
+        if (onlyHan(left) && onlyHan(right)) {
           mainText = fullText;
           transText = null;
         } else {
@@ -247,19 +220,46 @@ class LyricsParser {
     return Duration(minutes: mm, seconds: ss, milliseconds: ms);
   }
 
+  static (bool, bool) _timestampLayout(String line, List<RegExpMatch> matches) {
+    var textBetweenCount = 0;
+    for (var i = 1; i < matches.length; i++) {
+      if (line
+          .substring(matches[i - 1].end, matches[i].start)
+          .trim()
+          .isNotEmpty) {
+        textBetweenCount++;
+      }
+    }
+    return (
+      textBetweenCount > 1,
+      matches.length == 2 &&
+          textBetweenCount == 1 &&
+          line.substring(matches.last.end).trim().isEmpty,
+    );
+  }
+
   static List<ParsedLyricLine> parseLrc(String lrc) {
     final lines = <ParsedLyricLine>[];
-    final rawLines = lrc
-        .split(RegExp(r'\r?\n'))
-        .where((e) => e.trim().isNotEmpty);
-    final timeReg = RegExp(r'\[(\d{1,4}):(\d{2})(?:\.(\d{1,3}))?\]');
+    final lastAtTime = <Duration, int>{};
+    // Replacing a line during translation can create an identical pair, so
+    // keep occurrence counts when updating the deduplication index.
+    final occurrences = <(Duration?, String, String?), int>{};
+    void addLine(Duration? time, String text, String? translation) {
+      final key = (time, text, translation);
+      if (occurrences.containsKey(key)) return;
+      occurrences[key] = 1;
+      if (time != null) lastAtTime[time] = lines.length;
+      lines.add(ParsedLyricLine(time, text, translation: translation));
+    }
+
+    final rawLines = lrc.split(_lineBreak).where((e) => e.trim().isNotEmpty);
 
     for (final raw in rawLines) {
-      if (RegExp(r'^\[(ti|ar|al|by|offset):').hasMatch(raw.toLowerCase())) {
+      if (_metadataTag.hasMatch(raw.toLowerCase())) {
         continue;
       }
-      final matches = timeReg.allMatches(raw).toList();
-      final fullText = raw.replaceAll(timeReg, '').trim();
+      final matches = _lrcTime.allMatches(raw).toList();
+      final fullText = raw.replaceAll(_lrcTime, '').trim();
 
       if (fullText.startsWith('/*') ||
           fullText.startsWith('//') ||
@@ -267,77 +267,49 @@ class LyricsParser {
         continue;
       }
 
-      final validMatches = <RegExpMatch>[];
-      if (matches.isNotEmpty) {
-        var textBetweenCount = 0;
-        for (int i = 0; i < matches.length - 1; i++) {
-          final start = matches[i].end;
-          final end = matches[i + 1].start;
-          if (end > start) {
-            final textBetween = raw.substring(start, end);
-            if (textBetween.trim().isNotEmpty) {
-              textBetweenCount += 1;
-            }
-          }
-        }
-        final isEndTimestampLine =
-            matches.length == 2 &&
-            textBetweenCount == 1 &&
-            raw.substring(matches.last.end).trim().isEmpty;
-        final hasInterleavedText = textBetweenCount > 1;
-        if (hasInterleavedText || isEndTimestampLine) {
-          validMatches.add(matches.first);
-        } else {
-          validMatches.addAll(matches);
-        }
-      }
+      final (hasInterleavedText, isEndTimestampLine) = _timestampLayout(
+        raw,
+        matches,
+      );
+      final validMatches = hasInterleavedText || isEndTimestampLine
+          ? [matches.first]
+          : matches;
 
       final split = _splitTranslation(fullText);
       final mainText = split.key;
       final transText = split.value;
 
       if (validMatches.isEmpty) {
-        if (mainText.isNotEmpty) {
-          final isDuplicate = lines.any(
-            (l) =>
-                l.time == null &&
-                l.text == mainText &&
-                l.translation == transText,
-          );
-          if (!isDuplicate) {
-            lines.add(ParsedLyricLine(null, mainText, translation: transText));
-          }
-        }
+        if (mainText.isNotEmpty) addLine(null, mainText, transText);
         continue;
       }
+      if (mainText.isEmpty && (transText ?? '').isEmpty) continue;
 
-      for (final m in validMatches) {
-        final d = _parseTimeMatch(m);
-        if (mainText.isNotEmpty ||
-            (transText != null && transText.isNotEmpty)) {
-          if (transText == null && lines.isNotEmpty) {
-            final existingIndex = lines.lastIndexWhere((l) => l.time == d);
-            if (existingIndex != -1) {
-              final existing = lines[existingIndex];
-              if (existing.translation == null &&
-                  _isTranslationCandidate(existing.text, mainText)) {
-                lines[existingIndex] = ParsedLyricLine(
-                  d,
-                  existing.text,
-                  translation: mainText,
-                );
-                continue;
-              }
+      for (final match in validMatches) {
+        final time = _parseTimeMatch(match);
+        final index = lastAtTime[time];
+        if (transText == null && index != null) {
+          final previous = lines[index];
+          if (previous.translation == null &&
+              _isTranslationCandidate(previous.text, mainText)) {
+            final oldKey = (time, previous.text, null);
+            final count = occurrences[oldKey]!;
+            if (count == 1) {
+              occurrences.remove(oldKey);
+            } else {
+              occurrences[oldKey] = count - 1;
             }
-          }
-          final isDuplicate = lines.any(
-            (l) =>
-                l.time == d && l.text == mainText && l.translation == transText,
-          );
-          if (!isDuplicate) {
-            lines.add(ParsedLyricLine(d, mainText, translation: transText));
+            final newKey = (time, previous.text, mainText);
+            occurrences.update(newKey, (count) => count + 1, ifAbsent: () => 1);
+            lines[index] = ParsedLyricLine(
+              time,
+              previous.text,
+              translation: mainText,
+            );
+            continue;
           }
         }
+        addLine(time, mainText, transText);
       }
     }
 
@@ -625,20 +597,40 @@ class LyricsParser {
     bool forceKaraoke = false,
   }) {
     final modelLines = <fl.LyricLine>[];
-    final rawLines = lrc
-        .split(RegExp(r'\r?\n'))
-        .where((e) => e.trim().isNotEmpty);
-    final timeReg = RegExp(r'\[(\d{1,4}):(\d{2})(?:\.(\d{1,3}))?\]');
-    final seenTimes = <int>{};
+    final rawLines = lrc.split(_lineBreak).where((e) => e.trim().isNotEmpty);
+    final indexByTime = <int, int>{};
+
+    void addLine(fl.LyricLine line) {
+      final ms = line.start.inMilliseconds;
+      var index = indexByTime[ms] ?? -1;
+      if (index < 0) {
+        // For nearby timestamps, the previous scan selected the most recently
+        // inserted line. Exact timestamps always take precedence.
+        for (
+          var offset = -_mergeToleranceMs;
+          offset <= _mergeToleranceMs;
+          offset++
+        ) {
+          index = math.max(index, indexByTime[ms + offset] ?? -1);
+        }
+      }
+      final length = modelLines.length;
+      if (index < 0) {
+        modelLines.add(line);
+      } else {
+        _mergeDuplicateLine(modelLines, index, line);
+      }
+      if (modelLines.length > length) indexByTime[ms] = length;
+    }
 
     for (final raw in rawLines) {
-      if (RegExp(r'^\[(ti|ar|al|by|offset):').hasMatch(raw.toLowerCase())) {
+      if (_metadataTag.hasMatch(raw.toLowerCase())) {
         continue;
       }
-      final matches = timeReg.allMatches(raw).toList();
+      final matches = _lrcTime.allMatches(raw).toList();
       if (matches.isEmpty) continue;
 
-      final fullText = raw.replaceAll(timeReg, '').trim();
+      final fullText = raw.replaceAll(_lrcTime, '').trim();
       if (fullText.isEmpty) continue;
       if (fullText.startsWith('/*') ||
           fullText.startsWith('//') ||
@@ -646,22 +638,10 @@ class LyricsParser {
         continue;
       }
 
-      var textBetweenCount = 0;
-      for (int i = 0; i < matches.length - 1; i++) {
-        final segStart = matches[i].end;
-        final segEnd = matches[i + 1].start;
-        if (segEnd > segStart) {
-          final textBetween = raw.substring(segStart, segEnd);
-          if (textBetween.trim().isNotEmpty) {
-            textBetweenCount += 1;
-          }
-        }
-      }
-      final isEndTimestampLine =
-          matches.length == 2 &&
-          textBetweenCount == 1 &&
-          raw.substring(matches.last.end).trim().isEmpty;
-      final hasInterleavedText = textBetweenCount > 1;
+      final (hasInterleavedText, isEndTimestampLine) = _timestampLayout(
+        raw,
+        matches,
+      );
 
       final split = _splitTranslation(
         fullText,
@@ -711,13 +691,7 @@ class LyricsParser {
           translation: transText,
           words: words.isNotEmpty ? words : null,
         );
-        final existingIndex = _findMergeTargetIndex(modelLines, lineStart);
-        if (existingIndex != -1) {
-          _mergeDuplicateLine(modelLines, existingIndex, incoming);
-          continue;
-        }
-        if (!seenTimes.add(lineStart.inMilliseconds)) continue;
-        modelLines.add(incoming);
+        addLine(incoming);
       } else {
         final effectiveMatches = isEndTimestampLine ? [matches.first] : matches;
         for (final m in effectiveMatches) {
@@ -727,13 +701,7 @@ class LyricsParser {
             text: mainText,
             translation: transText,
           );
-          final existingIndex = _findMergeTargetIndex(modelLines, d);
-          if (existingIndex != -1) {
-            _mergeDuplicateLine(modelLines, existingIndex, incoming);
-            continue;
-          }
-          if (!seenTimes.add(d.inMilliseconds)) continue;
-          modelLines.add(incoming);
+          addLine(incoming);
         }
       }
     }
@@ -810,7 +778,7 @@ class LyricsParser {
   /// 元数据）直接跳过。
   static List<fl.LyricLine> parseYrc(String yrc) {
     final out = <fl.LyricLine>[];
-    for (final raw in yrc.split(RegExp(r'\r?\n'))) {
+    for (final raw in yrc.split(_lineBreak)) {
       final line = raw.trim();
       if (line.isEmpty) continue;
       final header = _yrcLineHeader.firstMatch(line);

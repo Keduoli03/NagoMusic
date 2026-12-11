@@ -77,6 +77,10 @@ class AppColors extends ThemeExtension<AppColors> {
     required this.star,
   });
 
+  /// 照片/封面海报叠层上的前景色与暗化遮罩基色（不受亮暗主题反转影响）。
+  static const Color onMedia = Colors.white;
+  static const Color mediaScrim = Colors.black;
+
   static const light = AppColors(
     bg: Colors.white,
     surface: Colors.white,

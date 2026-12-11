@@ -822,18 +822,11 @@ class _PosterFavoriteButtonState extends State<_PosterFavoriteButton> {
       return;
     }
     setState(() => _loading = true);
-    final list = await _playlists.loadAll();
-    PlaylistEntity? favorite;
-    for (final p in list) {
-      if (p.isFavorite || p.id == PlaylistsService.favoritePlaylistId) {
-        favorite = p;
-        break;
-      }
-    }
+    final favorite = await _playlists.loadFavoriteStatus(song.id);
     if (!mounted || widget.song?.id != song.id) return;
-    final name = (favorite?.name ?? '').trim();
+    final name = favorite.name;
     setState(() {
-      _isFavorite = favorite?.songIds.contains(song.id) ?? false;
+      _isFavorite = favorite.isFavorite;
       _loading = false;
       if (name.isNotEmpty) {
         _favoriteName = name;

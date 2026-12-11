@@ -39,27 +39,31 @@ class MediaNotificationService {
       }
       return;
     }
+    if (_audioHandler != null || _initStarted) return;
     _initStarted = true;
-    _debugLog('init start force=$force');
-    if (Platform.isAndroid) {
-      final status = await Permission.notification.status;
-      if (!status.isGranted) {
-        _debugLog('requesting Android notification permission');
-        await Permission.notification.request();
+    try {
+      _debugLog('init start force=$force');
+      if (Platform.isAndroid) {
+        final status = await Permission.notification.status;
+        if (!status.isGranted) {
+          _debugLog('requesting Android notification permission');
+          await Permission.notification.request();
+        }
       }
+      _audioHandler = await AudioService.init(
+        builder: () => _NagoAudioHandler(PlayerService.instance),
+        config: const AudioServiceConfig(
+          androidNotificationChannelId: 'com.nagomusic.playback',
+          androidNotificationChannelName: '音乐播放',
+          androidNotificationOngoing: true,
+          androidStopForegroundOnPause: true,
+          androidShowNotificationBadge: false,
+        ),
+      );
+      _debugLog('init completed');
+    } finally {
+      _initStarted = false;
     }
-    _audioHandler = await AudioService.init(
-      builder: () => _NagoAudioHandler(PlayerService.instance),
-      config: const AudioServiceConfig(
-        androidNotificationChannelId: 'com.nagomusic.playback',
-        androidNotificationChannelName: '音乐播放',
-        androidNotificationOngoing: true,
-        androidStopForegroundOnPause: true,
-        androidShowNotificationBadge: false,
-      ),
-    );
-    _debugLog('init completed');
-    _initStarted = false;
   }
 
   static void _debugLog(String message) => AppLog.instance.d(_logTag, message);
@@ -73,9 +77,10 @@ class _NagoAudioHandler extends BaseAudioHandler
   String? _currentLyricLine;
   String? _lastSongId;
   bool _isFavorite = false;
-  String? _lastQueueKey;
-  String? _lastMediaItemKey;
-  String? _lastPlaybackStateKey;
+  List<SongEntity>? _lastQueue;
+  (SongEntity?, String?, bool)? _lastMediaInput;
+  Record? _lastMediaItemKey;
+  Record? _lastPlaybackStateKey;
   bool _supportsCustomActions = true;
 
   _NagoAudioHandler(this.player) {
@@ -108,45 +113,39 @@ class _NagoAudioHandler extends BaseAudioHandler
 
   void _debugLog(String message) => AppLog.instance.d(_logTag, message);
 
-  MediaItem _itemFromSong(SongEntity song) {
+  String? get _visibleLyricLine =>
+      MediaNotificationSettings.showLyrics.value ? _currentLyricLine : null;
+
+  static MediaItem _itemFromSong(
+    SongEntity song,
+    String? lyricLine,
+    bool lyricOnTop,
+  ) {
     final art = (song.localCoverPath ?? '').trim();
-    final lyricLine = MediaNotificationSettings.showLyrics.value
-        ? _currentLyricLine
-        : null;
-    final titleText = song.title.trim();
-    final artistText = song.artist.trim();
-    final songAndArtist = artistText.isEmpty
-        ? titleText
-        : '$titleText · $artistText';
-    final lyricOnTop = MediaNotificationSettings.lyricOnTop.value;
+    var title = song.title;
+    var artist = lyricLine ?? song.artist;
+    var subtitle = lyricLine;
+    String? description = lyricLine == null ? null : song.artist;
     if (lyricOnTop && lyricLine != null) {
-      return MediaItem(
-        id: song.id,
-        title: lyricLine,
-        artist: songAndArtist,
-        album: song.album,
-        duration: song.durationMs != null
-            ? Duration(milliseconds: song.durationMs!)
-            : null,
-        artUri: art.isNotEmpty ? Uri.file(art) : null,
-        displayTitle: lyricLine,
-        displaySubtitle: songAndArtist,
-        displayDescription: artistText.isEmpty ? null : artistText,
-      );
+      final songTitle = song.title.trim();
+      final songArtist = song.artist.trim();
+      title = lyricLine;
+      artist = songArtist.isEmpty ? songTitle : '$songTitle · $songArtist';
+      subtitle = artist;
+      description = songArtist.isEmpty ? null : songArtist;
     }
-    final effectiveArtist = lyricLine ?? song.artist;
     return MediaItem(
       id: song.id,
-      title: song.title,
-      artist: effectiveArtist,
+      title: title,
+      artist: artist,
       album: song.album,
-      duration: song.durationMs != null
-          ? Duration(milliseconds: song.durationMs!)
-          : null,
-      artUri: art.isNotEmpty ? Uri.file(art) : null,
-      displayTitle: song.title,
-      displaySubtitle: lyricLine,
-      displayDescription: lyricLine != null ? song.artist : null,
+      duration: song.durationMs == null
+          ? null
+          : Duration(milliseconds: song.durationMs!),
+      artUri: art.isEmpty ? null : Uri.file(art),
+      displayTitle: title,
+      displaySubtitle: subtitle,
+      displayDescription: description,
     );
   }
 
@@ -204,7 +203,7 @@ class _NagoAudioHandler extends BaseAudioHandler
     final snap = player.snapshot.value;
     final songId = snap.song?.id;
     final songChanged = songId != _lastSongId;
-    if (songId != _lastSongId) {
+    if (songChanged) {
       _lastSongId = songId;
       _currentLyricLine = null;
       _debugLog('song changed to ${snap.song?.title ?? 'none'}');
@@ -218,37 +217,55 @@ class _NagoAudioHandler extends BaseAudioHandler
   }
 
   void _syncQueue(PlaybackSnapshot snap) {
-    final queueKey = snap.queue.map((song) => song.id).join('|');
-    if (queueKey == _lastQueueKey) return;
-    _lastQueueKey = queueKey;
-    queue.add(snap.queue.map(_itemFromSong).toList());
+    final next = snap.queue;
+    final previous = _lastQueue;
+    if (identical(next, previous)) return;
+    _lastQueue = next;
+    if (previous != null && previous.length == next.length) {
+      var index = 0;
+      while (index < next.length && previous[index].id == next[index].id) {
+        index++;
+      }
+      if (index == next.length) return;
+    }
+    final lyricLine = _visibleLyricLine;
+    final lyricOnTop = MediaNotificationSettings.lyricOnTop.value;
+    queue.add([
+      for (final song in next) _itemFromSong(song, lyricLine, lyricOnTop),
+    ]);
   }
 
   void _syncMediaItem() {
     final current = player.snapshot.value.song;
-    final item = current != null ? _itemFromSong(current) : null;
+    final lyricLine = _visibleLyricLine;
+    final lyricOnTop = MediaNotificationSettings.lyricOnTop.value;
+    final input = (current, lyricLine, lyricOnTop);
+    if (input == _lastMediaInput) return;
+    _lastMediaInput = input;
+    final item = current == null
+        ? null
+        : _itemFromSong(current, lyricLine, lyricOnTop);
     final itemKey = item == null
-        ? 'none'
-        : [
+        ? ()
+        : (
             item.id,
             item.title,
             item.artist ?? '',
             item.displayTitle ?? '',
             item.displaySubtitle ?? '',
             item.artUri?.toString() ?? '',
-          ].join('|');
+          );
     if (itemKey == _lastMediaItemKey) return;
     _lastMediaItemKey = itemKey;
     mediaItem.add(item);
   }
 
-  void _syncPlaybackState(PlaybackSnapshot snap) {
-    final next = _stateFromSnap(snap);
-    final stateKey = [
-      snap.song?.id ?? '',
+  void _syncPlaybackState(PlaybackSnapshot snap, {bool force = false}) {
+    final stateKey = (
+      snap.song?.id,
       snap.index,
       snap.isPlaying,
-      next.processingState.name,
+      snap.queue.isEmpty,
       snap.position.inMilliseconds,
       snap.bufferedPosition.inMilliseconds,
       snap.duration?.inMilliseconds ?? -1,
@@ -258,10 +275,10 @@ class _NagoAudioHandler extends BaseAudioHandler
       MediaNotificationSettings.showCloseAction.value,
       MediaNotificationSettings.showFavoriteAction.value,
       _supportsCustomActions,
-    ].join('|');
-    if (stateKey == _lastPlaybackStateKey) return;
+    );
+    if (!force && stateKey == _lastPlaybackStateKey) return;
     _lastPlaybackStateKey = stateKey;
-    playbackState.add(next);
+    playbackState.add(_stateFromSnap(snap));
   }
 
   void _onLyricLineChanged() {
@@ -276,7 +293,7 @@ class _NagoAudioHandler extends BaseAudioHandler
       _currentLyricLine = LyricsService.instance.currentLineText.value;
     }
     _syncMediaItem();
-    playbackState.add(_stateFromSnap(player.snapshot.value));
+    _syncPlaybackState(player.snapshot.value, force: true);
   }
 
   void _refreshFavoriteState() {
@@ -295,7 +312,7 @@ class _NagoAudioHandler extends BaseAudioHandler
     if (_isFavorite == value) return;
     _isFavorite = value;
     _debugLog('favorite state changed: $_isFavorite');
-    playbackState.add(_stateFromSnap(player.snapshot.value));
+    _syncPlaybackState(player.snapshot.value);
   }
 
   @override

@@ -207,8 +207,8 @@ class BackupService {
 
   // ---- playlists (merge by name; favorite by id; union song ids) ----
   Future<int> _importPlaylists(List raw) async {
-    final existing = await _playlists.loadAll();
-    final byName = <String, PlaylistEntity>{
+    final existing = await _playlists.loadSummaries(includeCounts: false);
+    final byName = <String, PlaylistSummary>{
       for (final pl in existing)
         if (!pl.isFavorite) pl.name: pl,
     };

@@ -25,6 +25,7 @@ import '../../components/feedback/app_toast.dart';
 import '../library/playlist_picker_sheet.dart';
 import 'online_match_sheet.dart';
 import '../../app/utils/format_utils.dart';
+import '../../app/utils/library_sort_keys.dart' as library_keys;
 
 class SongDetailSheet extends StatefulWidget {
   final SongEntity song;
@@ -44,36 +45,11 @@ class SongDetailSheet extends StatefulWidget {
     this.onOpenPlayerAppearanceSettings,
   });
 
-  static List<String> splitArtists(String raw) {
-    final text = raw.trim();
-    if (text.isEmpty) return const [];
-    final normalized = text
-        .replaceAll(' feat. ', '&')
-        .replaceAll(' ft. ', '&')
-        .replaceAll('Feat.', '&')
-        .replaceAll('FT.', '&')
-        .replaceAll('Feat', '&')
-        .replaceAll('Ft', '&');
-    final separators = ['&', '/', '、', '，', ',', ';', '；'];
-    var parts = <String>[normalized];
-    for (final sep in separators) {
-      parts = parts.expand((p) => p.split(sep)).toList();
-    }
-    final out = <String>[];
-    for (final p in parts) {
-      final v = p.trim();
-      if (v.isEmpty) continue;
-      out.add(v);
-    }
-    return out;
-  }
+  static List<String> splitArtists(String raw) =>
+      library_keys.splitArtists(raw);
 
-  static String primaryArtistName(String rawArtist) {
-    final list = splitArtists(rawArtist);
-    if (list.isEmpty) return '未知艺术家';
-    if (list.length == 1) return list.first;
-    return list.first;
-  }
+  static String primaryArtistName(String rawArtist) =>
+      splitArtists(rawArtist).firstOrNull ?? '未知艺术家';
 
   @override
   State<SongDetailSheet> createState() => _SongDetailSheetState();
@@ -95,16 +71,9 @@ class _SongDetailSheetState extends State<SongDetailSheet> {
 
   Future<void> _loadFavoriteState() async {
     final songId = widget.song.id;
-    final list = await _playlists.loadAll();
-    PlaylistEntity? favorite;
-    for (final p in list) {
-      if (p.isFavorite || p.id == PlaylistsService.favoritePlaylistId) {
-        favorite = p;
-        break;
-      }
-    }
-    final next = favorite?.songIds.contains(songId) ?? false;
-    final name = (favorite?.name ?? '').trim();
+    final favorite = await _playlists.loadFavoriteStatus(songId);
+    final next = favorite.isFavorite;
+    final name = favorite.name;
     if (!mounted) return;
     setState(() {
       _isFavorite = next;
@@ -684,7 +653,7 @@ class _SongInfoSheetState extends State<SongInfoSheet> {
         discNumber: result.discNumber,
         tagsParsed: true,
       );
-      await SongDao().upsertSongs([updated]);
+      await SongDao().saveSongs([updated]);
       if (!mounted) return;
       setState(() => _song = updated);
     } catch (error, s) {
@@ -848,7 +817,7 @@ class _SongScrapeSheetState extends State<SongScrapeSheet> with SignalsMixin {
       localAssetId: _song.localAssetId,
       tagsParsed: false,
     );
-    await _dao.upsertSongs([cleared]);
+    await _dao.saveSongs([cleared]);
     if (!mounted) return;
     AppToast.show(context, '已清除');
     Navigator.pop(context, cleared);
@@ -943,7 +912,7 @@ class _SongScrapeSheetState extends State<SongScrapeSheet> with SignalsMixin {
         localAssetId: _song.localAssetId,
         tagsParsed: true,
       );
-      await _dao.upsertSongs([updated]);
+      await _dao.saveSongs([updated]);
       if (!mounted) return;
       _lastResult.value = result;
       AppToast.show(context, '已更新', type: ToastType.success);

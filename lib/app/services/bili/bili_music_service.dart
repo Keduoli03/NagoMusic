@@ -145,7 +145,7 @@ class BiliMusicService {
     final existing = await _songDao.fetchByIds(
       songs.map((song) => song.id).toSet().toList(growable: false),
     );
-    await _songDao.upsertSongs(preserveCachedCovers(songs, existing));
+    await _songDao.saveSongs(preserveCachedCovers(songs, existing));
   }
 
   /// [SongDao] 使用 replace 写入，因此没有新封面时必须显式带回旧路径。
@@ -177,19 +177,14 @@ class BiliMusicService {
     int limit = 12,
     int scanLimit = 300,
   }) async {
-    final stats = await StatsService.instance.fetchRecentSongs(
+    final recentIds = await StatsService.instance.fetchRecentSongIds(
       limit: scanLimit,
     );
-    final ids = stats
-        .map((e) => e.songId)
+    final ids = recentIds
         .where((id) => id.startsWith(_idPrefix))
         .take(limit)
         .toList();
-    if (ids.isEmpty) return const [];
-    final songs = await _songDao.fetchByIds(ids);
-    // fetchByIds 不保证顺序，按「最近播放」的原顺序重排。
-    final byId = {for (final song in songs) song.id: song};
-    return [for (final id in ids) ?byId[id]];
+    return _songDao.fetchByIds(ids);
   }
 
   /// 下载封面到本地并回填 `localCoverPath`。失败就返回原对象，不影响播放。
@@ -335,7 +330,7 @@ class BiliMusicService {
       if (rows.isEmpty) return;
       final song = rows.first;
       if (song.bitrate == stream.bandwidth) return;
-      await _songDao.upsertSongs([
+      await _songDao.saveSongs([
         song.copyWith(
           bitrate: stream.bandwidth,
           format: stream.id == 30251 ? 'FLAC' : 'M4A',

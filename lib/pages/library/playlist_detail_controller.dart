@@ -24,8 +24,8 @@ class PlaylistDetailController {
       _songDao = songDao ?? SongDao();
 
   Future<PlaylistDetailLoadResult> load(String playlistId) async {
-    final all = await _service.loadAll();
-    final playlist = _firstWhereOrNull(all, (p) => p.id == playlistId);
+    final playlists = await _service.loadAll(onlyPlaylistId: playlistId);
+    final playlist = playlists.firstOrNull;
     final songs = playlist == null
         ? const <SongEntity>[]
         : await _songDao.fetchByIds(playlist.songIds);
@@ -66,11 +66,4 @@ class PlaylistDetailController {
 
   Future<void> reorderSongs(String playlistId, List<String> orderedSongIds) =>
       _service.reorderSongs(playlistId, orderedSongIds);
-}
-
-T? _firstWhereOrNull<T>(List<T> list, bool Function(T) test) {
-  for (final item in list) {
-    if (test(item)) return item;
-  }
-  return null;
 }

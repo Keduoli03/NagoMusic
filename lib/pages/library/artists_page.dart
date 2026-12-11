@@ -1,19 +1,15 @@
 import 'dart:async';
 import 'package:nagomusic/app/theme/app_icons.dart';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:signals_flutter/signals_flutter.dart' hide computed;
 
 import '../../app/services/block_list_service.dart';
+import '../../app/services/library_groups.dart';
 import '../../app/services/db/dao/song_dao.dart';
 import '../../app/router/app_page_route.dart';
-import '../../app/state/song_state.dart';
-import '../../app/utils/cache_version_store.dart';
 import '../../app/utils/deferred_page_init_mixin.dart';
-import '../../app/utils/page_cache_store.dart';
-import '../../app/utils/sort_utils.dart';
 import '../../components/common/blocked_management_sheet.dart';
 import '../../components/index.dart';
 import 'library_detail_pages.dart';
@@ -25,40 +21,6 @@ class ArtistsPage extends StatefulWidget {
   State<ArtistsPage> createState() => _ArtistsPageState();
 }
 
-// Exposed for the app-wide warm-up path. Keep in sync with _ArtistsPageState.
-const String artistsCacheScope = 'artists_groups';
-const String artistsPrefsSortKey = 'artists_sort_key_v1';
-const String artistsPrefsSortAscending = 'artists_sort_ascending_v1';
-const String artistsPrefsFilterUnknown = 'artists_filter_unknown_v1';
-const String artistsPrefsBlockedArtists = 'blocked_artists_v1';
-const String artistsDefaultSortKey = 'name';
-const bool artistsDefaultAscending = true;
-const bool artistsDefaultFilterUnknown = false;
-
-String artistsCacheKeyForVersion({
-  required int songVersion,
-  required String sortKey,
-  required bool ascending,
-  required bool filterUnknown,
-  required List<String> blockedSorted,
-}) {
-  return 'songv:$songVersion|$sortKey|${ascending ? 1 : 0}|${filterUnknown ? 1 : 0}|${blockedSorted.join(',')}';
-}
-
-class ArtistGroup {
-  final String name;
-  final int songCount;
-  final int albumCount;
-  final SongEntity representative;
-
-  const ArtistGroup({
-    required this.name,
-    required this.songCount,
-    required this.albumCount,
-    required this.representative,
-  });
-}
-
 class _ArtistsPageState extends State<ArtistsPage>
     with SignalsMixin, DeferredPageInitMixin {
   static const double _itemExtent = 64;
@@ -67,12 +29,10 @@ class _ArtistsPageState extends State<ArtistsPage>
   static const String _prefsFilterUnknown = artistsPrefsFilterUnknown;
   static const String _prefsShowBlockedEntry = 'artists_show_blocked_entry_v1';
   static const String _prefsBlockedArtists = artistsPrefsBlockedArtists;
-  static const String _cacheScope = artistsCacheScope;
 
-  final SongDao _songDao = SongDao();
   final ScrollController _controller = ScrollController();
-  final PageCacheStore _cacheStore = PageCacheStore.instance;
 
+  int _loadGeneration = 0;
   late final _loading = createSignal(true);
   late final _groups = createSignal<List<ArtistGroup>>([]);
   late final _sortKey = createSignal('name');
@@ -135,84 +95,25 @@ class _ArtistsPageState extends State<ArtistsPage>
   }
 
   Future<void> _load() async {
+    final generation = ++_loadGeneration;
     _loading.value = true;
-    final songs = await _songDao.fetchAllCached();
-    final blockedSorted = _blockedArtists.value.toList()..sort();
-    final songVersion = CacheVersionStore.instance.getVersion(
-      SongDao.cacheVersionScope,
+    final groups = await LibraryGroups.artists(
+      _sortKey.value,
+      _ascending.value,
+      _filterUnknown.value,
+      _blockedArtists.value,
     );
-    final cacheKey = artistsCacheKeyForVersion(
-      songVersion: songVersion,
-      sortKey: _sortKey.value,
-      ascending: _ascending.value,
-      filterUnknown: _filterUnknown.value,
-      blockedSorted: blockedSorted,
-    );
-    final cached = _cacheStore.get<List<ArtistGroup>>(_cacheScope, cacheKey);
-
-    if (cached != null) {
-      _groups.value = cached
-          .map(
-            (g) => ArtistGroup(
-              name: g.name,
-              songCount: g.songCount,
-              albumCount: g.albumCount,
-              representative: g.representative,
-            ),
-          )
-          .toList();
-      _loading.value = false;
-      return;
-    }
-
-    final groups = await compute(buildArtistGroups, {
-      'songs': songs.map((e) => e.toMap()).toList(),
-      'blocked': blockedSorted,
-      'sortKey': _sortKey.value,
-      'ascending': _ascending.value,
-      'filterUnknown': _filterUnknown.value,
-    });
-
-    if (!mounted) return;
-    final mapped = groups
-        .map(
-          (e) => ArtistGroup(
-            name: e['name'] as String,
-            songCount: e['songCount'] as int,
-            albumCount: e['albumCount'] as int,
-            representative: SongEntity.fromMap(
-              (e['representative'] as Map).cast<String, dynamic>(),
-            ),
-          ),
-        )
-        .toList();
-    _cacheStore.set(_cacheScope, cacheKey, mapped);
-    _groups.value = mapped;
+    if (!mounted || generation != _loadGeneration) return;
+    _groups.value = groups.toList();
     _loading.value = false;
   }
 
-  void _sortGroups(List<ArtistGroup> groups) {
-    if (_filterUnknown.value) {
-      groups.removeWhere((g) => g.name == '未知艺术家');
-    }
-
-    int compare(ArtistGroup a, ArtistGroup b) {
-      if (_sortKey.value == 'songCount') {
-        return a.songCount.compareTo(b.songCount);
-      }
-      if (_sortKey.value == 'albumCount') {
-        return a.albumCount.compareTo(b.albumCount);
-      }
-      return pinyinKey(a.name).compareTo(pinyinKey(b.name));
-    }
-
-    sortGroupsWithUnknownFirst<ArtistGroup>(
-      groups,
-      compare: compare,
-      ascending: _ascending.value,
-      isUnknown: _filterUnknown.value ? null : (g) => g.name == '未知艺术家',
-    );
-  }
+  void _sortGroups(List<ArtistGroup> groups) => sortArtists(
+    groups,
+    _sortKey.value,
+    _ascending.value,
+    _filterUnknown.value,
+  );
 
   void _showSortSheet() {
     showModalBottomSheet(
@@ -345,7 +246,15 @@ class _ArtistsPageState extends State<ArtistsPage>
               itemExtent: _itemExtent,
               isLoading: false,
               emptyText: '暂无艺术家',
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 160),
+              padding: EdgeInsets.fromLTRB(
+                12,
+                8,
+                12,
+                AppPageScaffold.scrollableBottomPadding(
+                  context,
+                  hasBottomNav: true,
+                ),
+              ),
               indexLabelBuilder: (index) {
                 if (index < headerCount) return '';
                 final name = _groups.value[index - headerCount].name;
@@ -448,62 +357,4 @@ class _ArtistsPageState extends State<ArtistsPage>
       onBottomNavTap: (index) => navigateToPrimaryDestination(context, index),
     );
   }
-}
-
-List<Map<String, dynamic>> buildArtistGroups(Map<String, dynamic> payload) {
-  final rawSongs = (payload['songs'] as List).cast<Map>();
-  final blocked = (payload['blocked'] as List).cast<String>().toSet();
-  final sortKey = (payload['sortKey'] as String?) ?? 'name';
-  final ascending = payload['ascending'] == true;
-  final filterUnknown = payload['filterUnknown'] == true;
-
-  final songCounts = <String, int>{};
-  final albumNames = <String, Set<String>>{};
-  final representative = <String, Map<String, dynamic>>{};
-  for (final raw in rawSongs) {
-    final artistRaw = raw['artist']?.toString().trim() ?? '';
-    final names = artistRaw.isEmpty ? const ['未知艺术家'] : splitArtists(artistRaw);
-    for (final name in names) {
-      songCounts[name] = (songCounts[name] ?? 0) + 1;
-      final rawAlbum = (raw['album']?.toString() ?? '').trim();
-      final album = rawAlbum.isEmpty ? '未知专辑' : rawAlbum;
-      albumNames.putIfAbsent(name, () => <String>{}).add(album);
-      representative.putIfAbsent(name, () => raw.cast<String, dynamic>());
-    }
-  }
-  final groups = songCounts.keys
-      .where((name) => !blocked.contains(name))
-      .map(
-        (name) => {
-          'name': name,
-          'songCount': songCounts[name] ?? 0,
-          'albumCount': albumNames[name]?.length ?? 0,
-          'representative': representative[name]!,
-        },
-      )
-      .toList();
-
-  if (filterUnknown) {
-    groups.removeWhere((g) => g['name'] == '未知艺术家');
-  }
-
-  int compare(Map<String, dynamic> a, Map<String, dynamic> b) {
-    if (sortKey == 'songCount') {
-      return (a['songCount'] as int).compareTo(b['songCount'] as int);
-    }
-    if (sortKey == 'albumCount') {
-      return (a['albumCount'] as int).compareTo(b['albumCount'] as int);
-    }
-    return pinyinKey(
-      a['name'] as String,
-    ).compareTo(pinyinKey(b['name'] as String));
-  }
-
-  sortGroupsWithUnknownFirst<Map<String, dynamic>>(
-    groups,
-    compare: compare,
-    ascending: ascending,
-    isUnknown: filterUnknown ? null : (g) => g['name'] == '未知艺术家',
-  );
-  return groups;
 }

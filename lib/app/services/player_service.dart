@@ -1,20 +1,23 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:audio_session/audio_session.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:media_cache/media_cache.dart';
 import 'package:signals/signals.dart';
 
 import 'bili/bili_music_service.dart';
+import 'cloud_drive/cloud_drive_music_service.dart';
 import 'db/dao/song_dao.dart';
+import 'log/log.dart';
 import 'media_notification_service.dart';
+import 'player/playback_engine.dart';
+import 'player/playback_queue_window.dart';
 import 'player/playback_source_resolver.dart';
 import 'player/playback_state_persistence.dart';
 import 'player/player_sleep_timer.dart';
 import 'player/song_metadata_persister.dart';
-import 'log/log.dart';
 import 'stats_service.dart';
 import '../state/settings_state.dart';
 import '../state/song_state.dart';
@@ -24,12 +27,24 @@ import '../state/player_state.dart';
 class PlayerService with WidgetsBindingObserver {
   static final PlayerService instance = PlayerService._internal();
 
-  final _state = AppPlayerState.instance;
+  final AppPlayerState _state;
+  final PlaybackEngine _engine;
+  final Future<AudioSource> Function(SongEntity song, {bool forceRefresh})?
+  _sourceBuilderOverride;
+  final Future<bool> Function(bool active)? _setAudioSessionActiveOverride;
+  final Future<void> Function()? _initMediaNotificationOverride;
+  final Future<void> Function(SongEntity song)? _clearRemoteCacheOverride;
+  final bool _enableSideEffects;
+  final bool _observeLifecycle;
+  final int _incrementalThreshold;
+  final int _backgroundFirstBatchSize;
+  final int _backgroundBatchSize;
 
-  final AudioPlayer _player = AudioPlayer();
   final AudioCacheService _audioCache = AudioCacheService.instance;
   final SongDao _songDao = SongDao();
   final StatsService _statsService = StatsService.instance;
+  final PlaybackQueueWindow _window = PlaybackQueueWindow();
+  final Random _random = Random();
   AudioSession? _audioSession;
 
   ValueNotifier<Duration> get position => _state.position;
@@ -68,6 +83,7 @@ class PlayerService with WidgetsBindingObserver {
   StreamSubscription<bool>? _shuffleSub;
   StreamSubscription<AudioInterruptionEvent>? _interruptionSub;
   StreamSubscription<void>? _becomingNoisySub;
+
   late final PlayerSleepTimer _sleepTimer = PlayerSleepTimer(
     onExpire: _pausePlayback,
     sleepUntilSongEnd: _state.sleepUntilSongEnd,
@@ -90,49 +106,261 @@ class PlayerService with WidgetsBindingObserver {
         currentSongId: () => currentSong.value?.id,
         positionForPersistence: _positionForPersistence,
       );
+
   Timer? _backgroundAudioKeepAliveTimer;
   PlaybackRestoreState? _restoreSession;
   bool _restoringState = false;
+  bool _userCancelledRestore = false;
+  bool _playbackModeExplicitlySet = false;
+  bool _applyingPlaybackMode = false;
   bool _isSeeking = false;
   Duration? _seekTarget;
   bool _audioInterrupted = false;
   bool _wasPlayingBeforeInterruption = false;
   int _seekSeq = 0;
+  int _switchSeq = 0;
   DateTime? _lastSnapshotEmit;
   Timer? _snapshotTimer;
   int _prefetchTriggeredIndex = -1;
   bool _recoveringCurrentSource = false;
+  Future<void> _appendChain = Future<void>.value();
 
-  /// 当前已经并入 just_audio 播放列表的逻辑下标区间（闭区间），null 表示
-  /// 「这个队列没有走增量加载」——要么还没起播，要么走的是随机播放/远跳这类
-  /// 维持整队列一次性装载的老路径。
-  ///
-  /// 核心不变式：只要某个逻辑下标落在这个区间里，它在 just_audio 播放列表里的
-  /// 物理下标就**等于**这个逻辑下标本身——增量加载只往队头/队尾接，不做稀疏乱序
-  /// 拼接。`_indexSub`、播放持久化、`_handlePlayerError` 全都直接拿 `queue.value
-  /// [idx]`，靠的就是这条假设，所以不能破坏它。
-  int? _loadedLo;
-  int? _loadedHi;
-
-  void _setLoadedRange(int lo, int hi) {
-    _loadedLo = lo;
-    _loadedHi = hi;
-  }
-
-  void _clearLoadedRange() {
-    _loadedLo = null;
-    _loadedHi = null;
-  }
-
-  bool get hasLoadedAudioSource => _player.audioSource != null;
+  bool get hasLoadedAudioSource => _engine.hasAudioSources;
 
   static const String _logTag = 'PlayerService';
 
   void _debugLog(String message) => AppLog.instance.d(_logTag, message);
 
-  PlayerService._internal() {
+  PlayerService._internal()
+    : _state = AppPlayerState.instance,
+      _engine = JustAudioPlaybackEngine(),
+      _sourceBuilderOverride = null,
+      _setAudioSessionActiveOverride = null,
+      _initMediaNotificationOverride = null,
+      _clearRemoteCacheOverride = null,
+      _enableSideEffects = true,
+      _observeLifecycle = true,
+      _incrementalThreshold = 64,
+      _backgroundFirstBatchSize = 16,
+      _backgroundBatchSize = 128 {
     WidgetsBinding.instance.addObserver(this);
-    _init();
+    _bindEngineStreams();
+    unawaited(_init());
+  }
+
+  PlayerService._test({
+    required PlaybackEngine engine,
+    required AppPlayerState state,
+    required Future<AudioSource> Function(SongEntity song, {bool forceRefresh})?
+    sourceBuilder,
+    required Future<bool> Function(bool active)? setAudioSessionActive,
+    required Future<void> Function()? initMediaNotification,
+    required Future<void> Function(SongEntity song)? clearRemoteCache,
+    required bool enableSideEffects,
+    required bool observeLifecycle,
+    required bool autoInit,
+    required int incrementalThreshold,
+    required int backgroundFirstBatchSize,
+    required int backgroundBatchSize,
+  }) : _engine = engine,
+       _state = state,
+       _sourceBuilderOverride = sourceBuilder,
+       _setAudioSessionActiveOverride = setAudioSessionActive,
+       _initMediaNotificationOverride = initMediaNotification,
+       _clearRemoteCacheOverride = clearRemoteCache,
+       _enableSideEffects = enableSideEffects,
+       _observeLifecycle = observeLifecycle,
+       _incrementalThreshold = incrementalThreshold,
+       _backgroundFirstBatchSize = backgroundFirstBatchSize,
+       _backgroundBatchSize = backgroundBatchSize {
+    if (_observeLifecycle) {
+      WidgetsBinding.instance.addObserver(this);
+    }
+    _bindEngineStreams();
+    if (autoInit) {
+      unawaited(_init());
+    }
+  }
+
+  @visibleForTesting
+  factory PlayerService.forTest({
+    required PlaybackEngine engine,
+    AppPlayerState? state,
+    Future<AudioSource> Function(SongEntity song, {bool forceRefresh})?
+    sourceBuilder,
+    Future<bool> Function(bool active)? setAudioSessionActive,
+    Future<void> Function()? initMediaNotification,
+    Future<void> Function(SongEntity song)? clearRemoteCache,
+    bool enableSideEffects = false,
+    bool observeLifecycle = false,
+    bool autoInit = false,
+    int incrementalThreshold = 64,
+    int backgroundFirstBatchSize = 16,
+    int backgroundBatchSize = 128,
+  }) {
+    return PlayerService._test(
+      engine: engine,
+      // ignore: invalid_use_of_visible_for_testing_member
+      state: state ?? AppPlayerState.forTest(),
+      sourceBuilder: sourceBuilder,
+      setAudioSessionActive: setAudioSessionActive,
+      initMediaNotification: initMediaNotification,
+      clearRemoteCache: clearRemoteCache,
+      enableSideEffects: enableSideEffects,
+      observeLifecycle: observeLifecycle,
+      autoInit: autoInit,
+      incrementalThreshold: incrementalThreshold,
+      backgroundFirstBatchSize: backgroundFirstBatchSize,
+      backgroundBatchSize: backgroundBatchSize,
+    );
+  }
+
+  @visibleForTesting
+  Future<void> runInitForTest() => _init();
+
+  @visibleForTesting
+  int get debugLoadedCount => _window.loadedCount;
+
+  @visibleForTesting
+  int get debugWindowOrigin => _window.origin;
+
+  void _bindEngineStreams() {
+    _positionSub = _engine.positionStream.listen((value) {
+      if (!_window.isActiveFor(_window.generation)) return;
+      if (_isSeeking) {
+        // End the seek freeze early once the player reports a position near the
+        // requested target, instead of blanking the progress bar for a fixed
+        // delay after every seek.
+        final target = _seekTarget;
+        if (target != null && (value - target).inMilliseconds.abs() <= 600) {
+          _isSeeking = false;
+          _seekTarget = null;
+        } else {
+          return;
+        }
+      }
+      if (_shouldIgnoreZeroPosition(value)) {
+        return;
+      }
+      position.value = value;
+      if (_enableSideEffects) {
+        _maybePrefetchByRemaining(value);
+      }
+      _emitSnapshot();
+    });
+
+    _durationSub = _engine.durationStream.listen((value) {
+      if (!_window.isActiveFor(_window.generation)) return;
+      final song = currentSong.value;
+      duration.value =
+          value ??
+          (song?.durationMs != null
+              ? Duration(milliseconds: song!.durationMs!)
+              : null);
+      final ms = value?.inMilliseconds ?? 0;
+      if (_enableSideEffects && song != null && ms > 0) {
+        _metadataPersister.persistPlaybackDuration(song, ms);
+      }
+      _emitSnapshot(force: true);
+    });
+
+    _bufferSub = _engine.bufferedPositionStream.listen((value) {
+      if (!_window.isActiveFor(_window.generation)) return;
+      bufferedPosition.value = value;
+      _emitSnapshot(force: true);
+    });
+
+    _stateSub = _engine.playerStateStream.listen((state) {
+      final wasPlaying = isPlaying.value;
+      final effectivePlaying =
+          state.playing &&
+          state.processingState != ProcessingState.completed &&
+          queue.value.isNotEmpty;
+      isPlaying.value = effectivePlaying;
+      _emitSnapshot(force: true);
+      if (wasPlaying && !effectivePlaying) {
+        _playbackPersistence.schedule(immediate: true);
+      }
+    });
+
+    _errorSub = _engine.errorStream.listen((error) {
+      unawaited(_handlePlayerError(error));
+    });
+
+    _indexSub = _engine.currentIndexStream.listen((physicalIdx) {
+      if (physicalIdx == null) return;
+      if (!_window.isActiveFor(_window.generation)) return;
+      final idx = _window.logicalIndexOf(physicalIdx);
+      if (idx == null) return;
+      final list = queue.value;
+      if (idx < 0 || idx >= list.length) return;
+      _onLogicalIndexActive(list, idx);
+    });
+
+    _loopModeSub = _engine.loopModeStream.listen((loopMode) {
+      if (_applyingPlaybackMode) return;
+      if (playbackMode.value == PlaybackMode.shuffle) return;
+      playbackMode.value = loopMode == LoopMode.one
+          ? PlaybackMode.single
+          : PlaybackMode.loop;
+      _playbackPersistence.schedule();
+    });
+
+    _shuffleSub = _engine.shuffleModeEnabledStream.listen((enabled) {
+      if (_applyingPlaybackMode) return;
+      if (enabled) {
+        playbackMode.value = PlaybackMode.shuffle;
+      } else {
+        final loopMode = _engine.loopMode;
+        playbackMode.value = loopMode == LoopMode.one
+            ? PlaybackMode.single
+            : PlaybackMode.loop;
+      }
+      _playbackPersistence.schedule();
+    });
+  }
+
+  void _onLogicalIndexActive(List<SongEntity> list, int idx) {
+    final song = list[idx];
+    final previousSongId = currentSong.value?.id;
+    final songChanged = previousSongId != song.id;
+    currentIndex.value = idx;
+    if (songChanged) {
+      _prefetchTriggeredIndex = -1;
+      currentSong.value = song;
+      final restoredPosition = _restoreSessionForSong(song)?.position;
+      position.value = restoredPosition ?? Duration.zero;
+      bufferedPosition.value = Duration.zero;
+      duration.value = song.durationMs != null
+          ? Duration(milliseconds: song.durationMs!)
+          : null;
+    }
+    // 还是同一首歌时**不要**重新赋值 currentSong。
+    //
+    // just_audio 在播放/暂停切换时也会重新发射 currentIndexStream，而
+    // 队列里的那个实例往往比 currentSong 更「旧」—— 封面是播放开始后才异步
+    // 下载并回填到 currentSong 的，队列元素没跟着更新。一旦覆盖回去，
+    // ArtworkWidget 看到 localCoverPath 变了会清空重载（露出占位块）、
+    // LyricsService 判定换歌会清空歌词、播放页背景的取色也会重置成主题色，
+    // 紧接着 hydrate 又把它补回来 —— 表现就是暂停时整页闪一下。
+    if (_enableSideEffects) {
+      _metadataPersister.maybeProbe(song);
+      _metadataPersister.scheduleDeferredProbe(song);
+      _hydrateAndSetCurrentSong(song);
+      _sourceResolver.warmupPlaybackSources(
+        song,
+        nextSong: _nextSongForIndex(list, idx),
+      );
+      // 下一首的音频字节从这首一开始播就下载，而不是等到只剩 30 秒才动手
+      // （见 _maybePrefetchByRemaining）。原来的窗口在短歌、慢网络、大文件
+      // 上根本不够用——后台下载还没写完最终文件，切歌那一刻 proxy 发现文件
+      // 不完整，只能重新对源服务器发起一次网络请求，跟完全没预取一样得等。
+      // 现在给足整首歌的时长去下，慢网络也大概率能在切歌前下完。
+      // startBackgroundDownload 内部按 uri+headers 去重，跟后面 30 秒那次
+      // 重复触发不会重复下载。
+      _prefetchUpcoming();
+    }
+    _emitSnapshot(force: true);
   }
 
   @override
@@ -148,7 +376,9 @@ class PlayerService with WidgetsBindingObserver {
         state == AppLifecycleState.hidden) {
       _syncPositionFromPlayer();
       _playbackPersistence.persistNow();
-      _statsService.flush();
+      if (_enableSideEffects) {
+        _statsService.flush();
+      }
       if (isPlaying.value) {
         _startBackgroundAudioKeepAlive();
       }
@@ -158,12 +388,14 @@ class PlayerService with WidgetsBindingObserver {
         state == AppLifecycleState.detached) {
       _syncPositionFromPlayer();
       _playbackPersistence.persistNow();
-      _statsService.flush();
+      if (_enableSideEffects) {
+        _statsService.flush();
+      }
     }
   }
 
   Future<void> _hydrateAndSetCurrentSong(SongEntity song) async {
-    if (song.isLocal) return;
+    if (!_enableSideEffects || song.isLocal) return;
     try {
       final cachedList = await _songDao.fetchByIds([song.id]);
       if (cachedList.isNotEmpty) {
@@ -171,7 +403,9 @@ class PlayerService with WidgetsBindingObserver {
         if (cached.localCoverPath != null &&
             cached.localCoverPath != song.localCoverPath) {
           final updated = song.copyWith(localCoverPath: cached.localCoverPath);
-          currentSong.value = updated;
+          if (currentSong.value?.id == song.id) {
+            currentSong.value = updated;
+          }
           // 队列里的那一项也要换掉，否则它会一直是没有封面的旧实例，
           // 下一次 currentIndexStream 发射时又把 currentSong 打回去。
           final list = queue.value;
@@ -180,7 +414,7 @@ class PlayerService with WidgetsBindingObserver {
               list[index].localCoverPath != updated.localCoverPath) {
             final next = [...list];
             next[index] = updated;
-            queue.value = next;
+            queue.value = List<SongEntity>.unmodifiable(next);
           }
           _sourceResolver.warmupPlaybackSources(
             updated,
@@ -198,135 +432,40 @@ class PlayerService with WidgetsBindingObserver {
     _restoringState = true;
     _playbackPersistence.cancelTimer();
     _debugLog('init start');
-    await AppPlaybackVolumeSettings.ensureLoaded();
-    await WebDavPlaybackSettings.ensureLoaded();
-    await AppCacheSettings.ensureLoaded();
-    await AppLaunchPlaybackSettings.ensureLoaded();
-    final session = await AudioSession.instance;
-    _audioSession = session;
-    await session.configure(const AudioSessionConfiguration.music());
-    _interruptionSub = session.interruptionEventStream.listen(
-      _handleAudioInterruption,
-    );
-    _becomingNoisySub = session.becomingNoisyEventStream.listen((_) {
-      unawaited(_pausePlayback());
-    });
-    await _player.setLoopMode(LoopMode.all);
-    playbackMode.value = PlaybackMode.loop;
-    _positionSub = _player.positionStream.listen((value) {
-      if (_isSeeking) {
-        // End the seek freeze early once the player reports a position near the
-        // requested target, instead of blanking the progress bar for a fixed
-        // delay after every seek.
-        final target = _seekTarget;
-        if (target != null && (value - target).inMilliseconds.abs() <= 600) {
-          _isSeeking = false;
-          _seekTarget = null;
-        } else {
-          return;
-        }
-      }
-      if (_shouldIgnoreZeroPosition(value)) {
-        return;
-      }
-      position.value = value;
-      _maybePrefetchByRemaining(value);
-      _emitSnapshot();
-    });
-    _durationSub = _player.durationStream.listen((value) {
-      duration.value = value;
-      final song = currentSong.value;
-      final ms = value?.inMilliseconds ?? 0;
-      if (song != null && ms > 0) {
-        _metadataPersister.persistPlaybackDuration(song, ms);
-      }
-      _emitSnapshot(force: true);
-    });
-    _bufferSub = _player.bufferedPositionStream.listen((value) {
-      bufferedPosition.value = value;
-      _emitSnapshot(force: true);
-    });
-    _stateSub = _player.playerStateStream.listen((state) {
-      final wasPlaying = isPlaying.value;
-      isPlaying.value = state.playing;
-      _emitSnapshot(force: true);
-      if (wasPlaying && !state.playing) {
-        _playbackPersistence.schedule(immediate: true);
-      }
-    });
-    _errorSub = _player.errorStream.listen((error) {
-      unawaited(_handlePlayerError(error));
-    });
-    _indexSub = _player.currentIndexStream.listen((idx) {
-      if (idx == null) return;
-      currentIndex.value = idx;
-      _prefetchTriggeredIndex = -1;
-      final list = queue.value;
-      if (idx >= 0 && idx < list.length) {
-        final song = list[idx];
-        final previousSongId = currentSong.value?.id;
-        final songChanged = previousSongId != song.id;
-        if (songChanged) {
-          currentSong.value = song;
-          final restoredPosition = _restoreSessionForSong(song)?.position;
-          position.value = restoredPosition ?? Duration.zero;
-          bufferedPosition.value = Duration.zero;
-          duration.value = song.durationMs != null
-              ? Duration(milliseconds: song.durationMs!)
-              : null;
-        }
-        // 还是同一首歌时**不要**重新赋值 currentSong。
-        //
-        // just_audio 在播放/暂停切换时也会重新发射 currentIndexStream，而
-        // 队列里的那个实例往往比 currentSong 更「旧」—— 封面是播放开始后才异步
-        // 下载并回填到 currentSong 的，队列元素没跟着更新。一旦覆盖回去，
-        // ArtworkWidget 看到 localCoverPath 变了会清空重载（露出占位块）、
-        // LyricsService 判定换歌会清空歌词、播放页背景的取色也会重置成主题色，
-        // 紧接着 hydrate 又把它补回来 —— 表现就是暂停时整页闪一下。
-        _metadataPersister.maybeProbe(song);
-        _metadataPersister.scheduleDeferredProbe(song);
-        _hydrateAndSetCurrentSong(song);
-        _sourceResolver.warmupPlaybackSources(
-          song,
-          nextSong: _nextSongForIndex(list, idx),
-        );
-        // 下一首的音频字节从这首一开始播就下载，而不是等到只剩 30 秒才动手
-        // （见 _maybePrefetchByRemaining）。原来的窗口在短歌、慢网络、大文件
-        // 上根本不够用——后台下载还没写完最终文件，切歌那一刻 proxy 发现文件
-        // 不完整，只能重新对源服务器发起一次网络请求，跟完全没预取一样得等。
-        // 现在给足整首歌的时长去下，慢网络也大概率能在切歌前下完。
-        // startBackgroundDownload 内部按 uri+headers 去重，跟后面 30 秒那次
-        // 重复触发不会重复下载。
-        _prefetchUpcoming();
-      } else {
-        position.value = Duration.zero;
-        bufferedPosition.value = Duration.zero;
-        duration.value = null;
-      }
-      _emitSnapshot(force: true);
-    });
-    _loopModeSub = _player.loopModeStream.listen((loopMode) {
-      if (playbackMode.value == PlaybackMode.shuffle) return;
-      playbackMode.value = loopMode == LoopMode.one
-          ? PlaybackMode.single
-          : PlaybackMode.loop;
-      _playbackPersistence.schedule();
-    });
-    _shuffleSub = _player.shuffleModeEnabledStream.listen((enabled) {
-      if (enabled) {
-        playbackMode.value = PlaybackMode.shuffle;
-      } else {
-        final loopMode = _player.loopMode;
-        playbackMode.value = loopMode == LoopMode.one
-            ? PlaybackMode.single
-            : PlaybackMode.loop;
-      }
-      _playbackPersistence.schedule();
-    });
-    AppPlaybackVolumeSettings.volume.addListener(_handleAppVolumeChanged);
-    await _applyAppVolume(AppPlaybackVolumeSettings.volume.value);
     try {
-      await _restorePlaybackState();
+      await AppPlaybackVolumeSettings.ensureLoaded();
+      await WebDavPlaybackSettings.ensureLoaded();
+      await AppCacheSettings.ensureLoaded();
+      await AppLaunchPlaybackSettings.ensureLoaded();
+      try {
+        final session = await AudioSession.instance;
+        _audioSession = session;
+        await session.configure(const AudioSessionConfiguration.music());
+        _interruptionSub = session.interruptionEventStream.listen(
+          _handleAudioInterruption,
+        );
+        _becomingNoisySub = session.becomingNoisyEventStream.listen((_) {
+          unawaited(_pausePlayback());
+        });
+      } catch (e, s) {
+        AppLog.instance.w(_logTag, '初始化 AudioSession 失败', e, s);
+      }
+
+      if (!_playbackModeExplicitlySet) {
+        await _applyPlaybackMode(PlaybackMode.loop);
+        if (!_playbackModeExplicitlySet) {
+          playbackMode.value = PlaybackMode.loop;
+        }
+      }
+
+      if (_enableSideEffects) {
+        AppPlaybackVolumeSettings.volume.addListener(_handleAppVolumeChanged);
+        await _applyAppVolume(AppPlaybackVolumeSettings.volume.value);
+      }
+
+      if (!_userCancelledRestore && _window.generation == 0) {
+        await _restorePlaybackState();
+      }
     } finally {
       _restoringState = false;
     }
@@ -340,14 +479,14 @@ class PlayerService with WidgetsBindingObserver {
 
   Future<void> _applyAppVolume(double value) async {
     try {
-      await _player.setVolume(value.clamp(0, 1).toDouble());
+      await _engine.setVolume(value.clamp(0, 1).toDouble());
     } catch (e, s) {
       AppLog.instance.w(_logTag, '设置音量失败 value=$value', e, s);
     }
   }
 
   Future<void> playQueue(List<SongEntity> songs, int startIndex) async {
-    await _clearRestoreSession();
+    await _clearRestoreSession(abortLoad: true);
     final playable = songs
         .where((s) => (s.uri ?? '').trim().isNotEmpty)
         .toList();
@@ -362,98 +501,7 @@ class PlayerService with WidgetsBindingObserver {
     _debugLog(
       'playQueue size=${playable.length} startIndex=$startIndex actualIndex=$actualIndex song=${playable[actualIndex].title}',
     );
-    _applyLogicalQueue(playable, actualIndex);
-    _clearLoadedRange();
-
-    Future<bool> setSourcesOnce() async {
-      try {
-        final sourceQueue = await _sourceResolver.buildPlaybackSourceQueue(
-          playable,
-        );
-        final generation = await _loadPlaybackSourceQueue(
-          sourceQueue,
-          initialIndex: actualIndex,
-        );
-        if (generation == _loadGeneration) {
-          _setLoadedRange(0, playable.length - 1);
-        }
-        return true;
-      } catch (e, s) {
-        AppLog.instance.w(_logTag, 'playQueue 装载音源失败，准备重试', e, s);
-        final msg = e.toString();
-        final shouldRetry =
-            msg.contains('404') ||
-            msg.contains('InvalidResponseCodeException') ||
-            msg.contains('Source error');
-        if (!shouldRetry) return false;
-
-        try {
-          await _player.stop();
-        } catch (_) {}
-
-        final current = playable[actualIndex];
-        final uri = (current.uri ?? '').trim();
-        if (!current.isLocal && uri.startsWith('http')) {
-          final headers = _sourceResolver.headersFromSong(current);
-          await _audioCache.removeCachedFiles(uri: uri, headers: headers);
-          await TagProbeService.instance.removeRemoteProbeCache(
-            uri: uri,
-            headers: headers,
-          );
-        }
-
-        try {
-          final sourceQueue = await _sourceResolver.buildPlaybackSourceQueue(
-            playable,
-            forceRefreshSongId: current.id,
-          );
-          final generation = await _loadPlaybackSourceQueue(
-            sourceQueue,
-            initialIndex: actualIndex,
-          );
-          if (generation == _loadGeneration) {
-            _setLoadedRange(0, playable.length - 1);
-          }
-          return true;
-        } catch (e2, s2) {
-          AppLog.instance.e(_logTag, 'playQueue 装载音源重试仍失败', e2, s2);
-          return false;
-        }
-      }
-    }
-
-    // 随机播放需要对完整播放列表算洗牌顺序，边填充边洗很难保证正确，维持整
-    // 队列一次性装载。其余模式走增量：只建当前这首就能起播，其余交给后台。
-    var ok = playbackMode.value == PlaybackMode.shuffle
-        ? false
-        : await _loadIncremental(playable, actualIndex);
-    if (!ok) {
-      ok = await setSourcesOnce();
-    }
-    if (!ok) {
-      try {
-        await _player.stop();
-      } catch (_) {}
-      isPlaying.value = false;
-      _emitSnapshot(force: true);
-      return;
-    }
-
-    if (playbackMode.value == PlaybackMode.shuffle) {
-      await _player.setShuffleModeEnabled(true);
-      await _player.shuffle();
-    }
-
-    try {
-      await _player.play();
-    } catch (e, s) {
-      try {
-        await _player.stop();
-      } catch (_) {}
-      isPlaying.value = false;
-      _emitSnapshot();
-      AppLog.instance.e(_logTag, 'playQueue 起播失败', e, s);
-    }
+    await _loadQueueInternal(playable, actualIndex, autoPlay: true);
   }
 
   void _maybePrefetchByRemaining(Duration positionValue) {
@@ -469,7 +517,9 @@ class PlayerService with WidgetsBindingObserver {
   }
 
   Future<void> _prefetchUpcoming() async {
-    if (!WebDavPlaybackSettings.prefetchEnabled.value) return;
+    if (!_enableSideEffects || !WebDavPlaybackSettings.prefetchEnabled.value) {
+      return;
+    }
     final list = queue.value;
     final startIndex = currentIndex.value;
     if (startIndex < 0 || list.isEmpty) return;
@@ -510,11 +560,7 @@ class PlayerService with WidgetsBindingObserver {
       final remaining = oldQueue
           .where((s) => !toRemove.contains(s.id))
           .toList();
-      if (remaining.isEmpty) {
-        await stopAndClear();
-        return;
-      }
-      if (!playNextIfCurrentRemoved) {
+      if (remaining.isEmpty || !playNextIfCurrentRemoved) {
         await stopAndClear();
         return;
       }
@@ -535,7 +581,7 @@ class PlayerService with WidgetsBindingObserver {
     if (remaining.length == oldQueue.length) return;
 
     if (current == null) {
-      queue.value = remaining;
+      queue.value = List<SongEntity>.unmodifiable(remaining);
       currentIndex.value = remaining.isEmpty ? -1 : 0;
       currentSong.value = remaining.isEmpty ? null : remaining.first;
       _emitSnapshot();
@@ -559,12 +605,15 @@ class PlayerService with WidgetsBindingObserver {
 
   Future<void> stopAndClear() async {
     _debugLog('stopAndClear');
-    await _clearRestoreSession();
+    await _clearRestoreSession(abortLoad: true);
+    _window.invalidate();
     _stopBackgroundAudioKeepAlive();
     try {
-      await _player.stop();
+      await _engine.stop();
     } catch (_) {}
     await _setAudioSessionActive(false);
+    _isSeeking = false;
+    _seekTarget = null;
     isPlaying.value = false;
     position.value = Duration.zero;
     duration.value = null;
@@ -572,7 +621,6 @@ class PlayerService with WidgetsBindingObserver {
     queue.value = const [];
     currentIndex.value = -1;
     currentSong.value = null;
-    _clearLoadedRange();
     _emitSnapshot(force: true);
     await _playbackPersistence.clear();
   }
@@ -583,7 +631,7 @@ class PlayerService with WidgetsBindingObserver {
     required bool play,
     Duration? initialPosition,
   }) async {
-    await _clearRestoreSession();
+    await _clearRestoreSession(abortLoad: true);
     final playable = songs
         .where((s) => (s.uri ?? '').trim().isNotEmpty)
         .toList();
@@ -591,131 +639,151 @@ class PlayerService with WidgetsBindingObserver {
       await stopAndClear();
       return;
     }
-    var actualIndex = startIndex;
-    if (actualIndex < 0) actualIndex = 0;
-    if (actualIndex >= playable.length) actualIndex = playable.length - 1;
-
-    _applyLogicalQueue(playable, actualIndex);
-    _clearLoadedRange();
-
-    final sourceQueue = await _sourceResolver.buildPlaybackSourceQueue(
+    final actualIndex = startIndex.clamp(0, playable.length - 1);
+    final ok = await _loadQueueInternal(
       playable,
+      actualIndex,
+      initialPosition: initialPosition,
+      autoPlay: play,
     );
-    try {
-      final generation = await _loadPlaybackSourceQueue(
-        sourceQueue,
-        initialIndex: actualIndex,
-      );
-      if (generation == _loadGeneration) {
-        _setLoadedRange(0, playable.length - 1);
-      }
-    } catch (e, s) {
-      await stopAndClear();
-      AppLog.instance.e(_logTag, '_reloadQueue 装载音源失败', e, s);
-      return;
-    }
-
-    final seekPos = initialPosition;
-    if (seekPos != null && seekPos > Duration.zero) {
-      try {
-        await _player.seek(seekPos);
-      } catch (_) {}
-    }
-
-    if (play) {
-      try {
-        await _startPlayback();
-      } catch (e, s) {
-        await stopAndClear();
-        AppLog.instance.e(_logTag, '_reloadQueue 起播失败', e, s);
-      }
-    } else {
-      try {
-        await _pausePlayback();
-      } catch (_) {}
+    if (!ok && !_window.isActiveFor(_window.generation)) {
+      AppLog.instance.e(_logTag, '_reloadQueue 装载音源失败');
     }
   }
 
-  Future<void> _handlePlayerError(PlayerException error) async {
-    if (_recoveringCurrentSource) return;
-    final failedIndex = error.index;
-    final list = queue.value;
-    if (failedIndex == null || failedIndex < 0 || failedIndex >= list.length) {
-      AppLog.instance.w(_logTag, '播放器报错但没有有效的队列下标: $error');
+  bool _isRecoverableRemoteSong(SongEntity song) {
+    if (BiliMusicService.isBiliSong(song)) return true;
+    if (CloudDriveMusicService.isCloudDriveSong(song)) return true;
+    final storedUri = (song.uri ?? '').trim();
+    return !song.isLocal && storedUri.startsWith('http');
+  }
+
+  bool _isLoadInterruption(Object error) {
+    if (error is PlayerInterruptedException) return true;
+    if (error is PlayerException && error.code == 10000000) return true;
+    final msg = error.toString();
+    return msg.contains('Loading interrupted') ||
+        msg.contains('Connection aborted');
+  }
+
+  bool _shouldRetryRemoteLoad(SongEntity song, Object error) {
+    if (!_isRecoverableRemoteSong(song)) return false;
+    if (error is PlayerException && error.code != 10000000) {
+      return true;
+    }
+    final msg = error.toString();
+    return msg.contains('404') ||
+        msg.contains('InvalidResponseCodeException') ||
+        msg.contains('Source error');
+  }
+
+  Future<void> _clearRemoteCacheForSong(SongEntity song) async {
+    final override = _clearRemoteCacheOverride;
+    if (override != null) {
+      await override(song);
       return;
     }
-
-    final failedSong = list[failedIndex];
-    final storedUri = (failedSong.uri ?? '').trim();
-    // B 站曲目存的是 `bili://` 占位地址，真实直链是播放时才解析的（见
-    // BiliMusicService.resolveStreamUri）。所以不能拿「uri 不是 http」当成
-    // 「这是本地文件」—— 那样每一首 B 站歌都会被挡在恢复逻辑外面，直链一过期
-    // 就直接放不出来，连一次重新解析都不会尝试。
-    //
-    // 恢复逻辑本身是通用的：它会 forceRefresh 重新解析，对 B 站正好就是重新取一次
-    // playurl，这恰恰是最该做的事。
-    final isBili = BiliMusicService.isBiliSong(failedSong);
-    if (!isBili && (failedSong.isLocal || !storedUri.startsWith('http'))) {
-      AppLog.instance.w(_logTag, '本地音源播放出错，不做在线重定向恢复: $error');
-      return;
-    }
-
-    _recoveringCurrentSource = true;
-    try {
-      // Match whatever host was actually in use (may already have been
-      // rewritten to an alternate WebDAV address) so cache cleanup targets
-      // the right key.
-      final rawUri = await _sourceResolver.resolveWebdavRawUri(
-        failedSong,
-        storedUri,
-      );
-      final headers = _sourceResolver.headersFromSong(failedSong);
-      _debugLog(
-        'recover current source index=$failedIndex song=${failedSong.title} error=${error.message}',
-      );
+    final storedUri = (song.uri ?? '').trim();
+    if (!BiliMusicService.isBiliSong(song) &&
+        !CloudDriveMusicService.isCloudDriveSong(song) &&
+        !song.isLocal &&
+        storedUri.startsWith('http')) {
+      final rawUri = await _sourceResolver.resolveWebdavRawUri(song, storedUri);
+      final headers = _sourceResolver.headersFromSong(song);
       await _audioCache.removeCachedFiles(uri: rawUri, headers: headers);
       await TagProbeService.instance.removeRemoteProbeCache(
         uri: rawUri,
         headers: headers,
       );
-      _sourceResolver.invalidateResolvedSource(failedSong);
-      await _sourceResolver.resolvePlayableUri(failedSong, forceRefresh: true);
+    }
+    _sourceResolver.invalidateResolvedSource(song);
+  }
 
-      final wasPlaying = isPlaying.value;
-      final seekPos = failedIndex == currentIndex.value
-          ? position.value
-          : Duration.zero;
-      final sourceQueue = await _sourceResolver.buildPlaybackSourceQueue(
+  Future<void> _handlePlayerError(PlayerException error) async {
+    if (error.code == 10000000 ||
+        (error.message?.contains('Connection aborted') ?? false)) {
+      return;
+    }
+    if (_recoveringCurrentSource) return;
+    if (!_window.isActiveFor(_window.generation)) return;
+
+    final list = queue.value;
+    if (list.isEmpty) {
+      isPlaying.value = false;
+      _emitSnapshot(force: true);
+      return;
+    }
+
+    final int failedIndex;
+    if (error.index != null) {
+      final mapped = _window.logicalIndexOf(error.index!);
+      if (mapped == null) {
+        AppLog.instance.w(_logTag, '播放器报错但物理下标不在当前窗口内: $error');
+        return;
+      }
+      failedIndex = mapped;
+    } else {
+      failedIndex = currentIndex.value;
+    }
+    if (failedIndex < 0 || failedIndex >= list.length) {
+      AppLog.instance.w(_logTag, '播放器报错但没有有效的队列下标: $error');
+      return;
+    }
+
+    final failedSong = list[failedIndex];
+    if (!_isRecoverableRemoteSong(failedSong)) {
+      AppLog.instance.w(_logTag, '本地音源播放出错，不做在线重定向恢复: $error');
+      try {
+        await _engine.stop();
+      } catch (_) {}
+      isPlaying.value = false;
+      _emitSnapshot(force: true);
+      return;
+    }
+
+    _recoveringCurrentSource = true;
+    final expectedGen = _window.generation;
+    final wasPlaying = isPlaying.value || _engine.playing;
+    final seekPos = failedIndex == currentIndex.value
+        ? position.value
+        : Duration.zero;
+    try {
+      _debugLog(
+        'recover current source index=$failedIndex song=${failedSong.title} error=${error.message}',
+      );
+      await _clearRemoteCacheForSong(failedSong);
+      if (expectedGen != _window.generation) return;
+      final ok = await _loadQueueInternal(
         list,
+        failedIndex,
+        initialPosition: seekPos,
+        autoPlay: wasPlaying,
         forceRefreshSongId: failedSong.id,
+        applyLogicalQueue: true,
       );
-      _applyLogicalQueue(list, failedIndex);
-      final generation = await _loadPlaybackSourceQueue(
-        sourceQueue,
-        initialIndex: failedIndex,
-      );
-      if (generation == _loadGeneration) {
-        _setLoadedRange(0, list.length - 1);
-      }
-      if (seekPos > Duration.zero) {
+      if (!ok && expectedGen == _window.generation) {
         try {
-          await _player.seek(seekPos);
+          await _engine.stop();
         } catch (_) {}
-      }
-      if (wasPlaying) {
-        await _startPlayback();
-      } else {
-        await _pausePlayback();
+        isPlaying.value = false;
+        _emitSnapshot(force: true);
       }
     } catch (e, s) {
       AppLog.instance.e(_logTag, '当前音源恢复失败', e, s);
+      if (expectedGen == _window.generation) {
+        try {
+          await _engine.stop();
+        } catch (_) {}
+        isPlaying.value = false;
+        _emitSnapshot(force: true);
+      }
     } finally {
       _recoveringCurrentSource = false;
     }
   }
 
   Future<void> togglePlayPause() async {
-    if (_player.playing) {
+    if (_engine.playing || isPlaying.value) {
       await _pausePlayback();
     } else {
       await _startPlayback();
@@ -730,34 +798,74 @@ class PlayerService with WidgetsBindingObserver {
     await _pausePlayback();
   }
 
-  Future<void> next() async {
-    await _clearRestoreSession();
-    final targetIndex = currentIndex.value + 1;
-    if (targetIndex < queue.value.length) {
-      await _ensureLogicalIndexLoaded(targetIndex, forward: true);
+  Future<void> next() => _stepLogicalTrack(delta: 1);
+
+  Future<void> previous() => _stepLogicalTrack(delta: -1);
+
+  Future<void> _stepLogicalTrack({required int delta}) async {
+    await _clearRestoreSession(abortLoad: true);
+    final list = queue.value;
+    if (list.isEmpty) return;
+
+    final current = currentIndex.value.clamp(0, list.length - 1);
+    final int targetLogical;
+    if (list.length == 1) {
+      targetLogical = 0;
+    } else if (playbackMode.value == PlaybackMode.shuffle) {
+      int? candidate;
+      if (_window.isActiveFor(_window.generation) && _window.loadedCount > 1) {
+        final engineNeighbor = delta > 0
+            ? _engine.nextIndex
+            : _engine.previousIndex;
+        if (engineNeighbor != null) {
+          final mapped = _window.logicalIndexOf(engineNeighbor);
+          if (mapped != null && mapped != current) {
+            candidate = mapped;
+          }
+        }
+      }
+      targetLogical = candidate ?? _pickRandomOtherIndex(list.length, current);
+    } else {
+      targetLogical = PlaybackQueueWindow.stepLogicalIndex(
+        current,
+        list.length,
+        delta: delta,
+      );
     }
-    final wasPlaying = _player.playing;
-    await _player.seekToNext();
-    if (!wasPlaying) {
-      await _startPlayback();
-    }
+
+    await _switchToLogicalIndex(list, targetLogical, autoPlay: true);
   }
 
-  Future<void> previous() async {
-    await _clearRestoreSession();
-    final targetIndex = currentIndex.value - 1;
-    if (targetIndex >= 0) {
-      await _ensureLogicalIndexLoaded(targetIndex, forward: false);
-    }
-    final wasPlaying = _player.playing;
-    await _player.seekToPrevious();
-    if (!wasPlaying) {
-      await _startPlayback();
-    }
+  int _pickRandomOtherIndex(int length, int current) {
+    if (length <= 1) return 0;
+    final pick = _random.nextInt(length - 1);
+    return pick >= current ? pick + 1 : pick;
   }
 
   Future<void> seek(Duration position) async {
-    await _clearRestoreSession();
+    final session = _restoreSession;
+    await _clearRestoreSession(
+      abortLoad: session != null && !session.sourcePrepared,
+    );
+    final list = queue.value;
+    if (list.isEmpty) return;
+
+    if (!_window.isActiveFor(_window.generation) ||
+        !_engine.hasAudioSources ||
+        _engine.processingState == ProcessingState.idle ||
+        _engine.processingState == ProcessingState.loading) {
+      final idx = currentIndex.value.clamp(0, list.length - 1);
+      await _loadQueueInternal(
+        list,
+        idx,
+        initialPosition: position,
+        autoPlay: isPlaying.value || _engine.playing,
+        applyLogicalQueue: false,
+      );
+      await _playbackPersistence.persistNow();
+      return;
+    }
+
     _seekSeq++;
     final currentSeq = _seekSeq;
     _isSeeking = true;
@@ -765,7 +873,7 @@ class PlayerService with WidgetsBindingObserver {
     this.position.value = position;
     _emitSnapshot(force: true);
     try {
-      await _player.seek(position);
+      await _engine.seek(position);
       // Bounded settle: returns as soon as the position listener observes a
       // near-target position (usually well under 100ms), capped at 600ms so a
       // misbehaving backend can't freeze the bar indefinitely.
@@ -788,14 +896,74 @@ class PlayerService with WidgetsBindingObserver {
   }
 
   Future<void> skipToIndex(int index) async {
-    await _clearRestoreSession();
-    final lo = _loadedLo;
-    final hi = _loadedHi;
-    if (lo != null && hi != null && (index < lo || index > hi)) {
-      await _reloadForFarJump(index);
-      return;
+    await _clearRestoreSession(abortLoad: true);
+    final list = queue.value;
+    if (index < 0 || index >= list.length) return;
+    await _switchToLogicalIndex(list, index, autoPlay: true);
+  }
+
+  Future<void> _switchToLogicalIndex(
+    List<SongEntity> list,
+    int targetLogical, {
+    required bool autoPlay,
+  }) async {
+    if (list.isEmpty) return;
+    final safeTarget = targetLogical.clamp(0, list.length - 1);
+    final mySeq = ++_switchSeq;
+    final generation = _window.generation;
+
+    final canSeekInPlace =
+        _window.isActiveFor(generation) &&
+        _engine.hasAudioSources &&
+        _engine.processingState != ProcessingState.loading &&
+        _engine.processingState != ProcessingState.idle;
+
+    if (canSeekInPlace) {
+      var physical = _window.physicalIndexOf(safeTarget);
+      if (physical == null &&
+          _window.rotatedOffsetOf(safeTarget) == _window.loadedCount) {
+        _applyCurrentLogicalSelection(
+          list,
+          safeTarget,
+          forceResetPosition: true,
+        );
+        physical = await _ensureNextLogicalLoaded(list, safeTarget, generation);
+        if (_switchSeq != mySeq || !_window.isActiveFor(generation)) {
+          return;
+        }
+      }
+
+      if (physical != null &&
+          _engine.hasAudioSources &&
+          _engine.processingState != ProcessingState.loading &&
+          _engine.processingState != ProcessingState.idle) {
+        _applyCurrentLogicalSelection(
+          list,
+          safeTarget,
+          forceResetPosition: true,
+        );
+        final currentSeekSeq = ++_seekSeq;
+        _isSeeking = true;
+        _seekTarget = Duration.zero;
+        try {
+          await _engine.seek(Duration.zero, index: physical);
+        } finally {
+          if (currentSeekSeq == _seekSeq) {
+            _isSeeking = false;
+            _seekTarget = null;
+          }
+        }
+        if (_switchSeq != mySeq || !_window.isActiveFor(generation)) {
+          return;
+        }
+        if (autoPlay && !_engine.playing) {
+          await _startPlayback(expectedGeneration: generation);
+        }
+        return;
+      }
     }
-    await _player.seek(Duration.zero, index: index);
+
+    await _loadQueueInternal(list, safeTarget, autoPlay: autoPlay);
   }
 
   Future<void> playNext(SongEntity song) async {
@@ -817,10 +985,6 @@ class PlayerService with WidgetsBindingObserver {
     final wasPlaying = isPlaying.value;
     final pos = position.value;
     await _reloadQueue(nextQueue, idx, play: wasPlaying, initialPosition: pos);
-
-    if (playbackMode.value == PlaybackMode.shuffle) {
-      await _player.setShuffleModeEnabled(true);
-    }
   }
 
   Future<void> insertNext(List<SongEntity> songs) async {
@@ -844,10 +1008,6 @@ class PlayerService with WidgetsBindingObserver {
     final wasPlaying = isPlaying.value;
     final pos = position.value;
     await _reloadQueue(nextQueue, idx, play: wasPlaying, initialPosition: pos);
-
-    if (playbackMode.value == PlaybackMode.shuffle) {
-      await _player.setShuffleModeEnabled(true);
-    }
   }
 
   Future<void> cyclePlaybackMode() async {
@@ -862,6 +1022,7 @@ class PlayerService with WidgetsBindingObserver {
   }
 
   Future<void> setPlaybackMode(PlaybackMode mode) async {
+    _playbackModeExplicitlySet = true;
     playbackMode.value = mode;
     await _applyPlaybackMode(mode);
     _playbackPersistence.schedule();
@@ -884,7 +1045,7 @@ class PlayerService with WidgetsBindingObserver {
     final remaining = d - position.value;
     if (remaining <= Duration.zero) {
       cancelSleepTimer();
-      _player.pause();
+      unawaited(_pausePlayback());
       return;
     }
     _sleepTimer.start(remaining, untilSongEnd: true);
@@ -933,10 +1094,6 @@ class PlayerService with WidgetsBindingObserver {
       play: wasPlaying,
       initialPosition: pos,
     );
-
-    if (playbackMode.value == PlaybackMode.shuffle) {
-      await _player.setShuffleModeEnabled(true);
-    }
   }
 
   void _emitSnapshot({bool force = false}) {
@@ -980,13 +1137,16 @@ class PlayerService with WidgetsBindingObserver {
       bufferedPosition: bufferedPosition.value,
     );
     snapshot.value = nextSnapshot;
-    _statsService.onSnapshot(nextSnapshot);
+    if (_enableSideEffects) {
+      _statsService.onSnapshot(nextSnapshot);
+    }
     _playbackPersistence.schedule();
   }
 
   Future<void> _restorePlaybackState() async {
     final session = await _playbackPersistence.read();
     if (session == null) return;
+    if (_userCancelledRestore || _window.generation > 0) return;
     _debugLog('restorePlaybackState queue=${session.queue.length}');
 
     final shouldAutoPlayOnLaunch =
@@ -994,7 +1154,7 @@ class PlayerService with WidgetsBindingObserver {
     _restorePlaybackUiState(session);
     session.preparation = _prepareRestoredAudioSource(session);
     await session.preparation;
-    if (session.isCancelled) return;
+    if (session.isCancelled || _userCancelledRestore) return;
 
     if (shouldAutoPlayOnLaunch) {
       try {
@@ -1013,7 +1173,11 @@ class PlayerService with WidgetsBindingObserver {
 
   void _restorePlaybackUiState(PlaybackRestoreState session) {
     _restoreSession = session;
-    _applyLogicalQueue(session.queue, session.index);
+    _applyLogicalQueue(
+      session.queue,
+      session.index,
+      initialPosition: session.position,
+    );
     playbackMode.value = session.mode;
     position.value = session.position;
     bufferedPosition.value = Duration.zero;
@@ -1026,72 +1190,171 @@ class PlayerService with WidgetsBindingObserver {
   }
 
   Future<void> _prepareRestoredAudioSource(PlaybackRestoreState session) async {
+    final generation = _window.beginLoad(queueLength: session.queue.length);
     try {
-      // 随机播放模式维持整队列一次性装载（原因同 playQueue）；其余模式先把
-      // 上次播放的这首装上——这正是"恢复卡好几秒"最常撞见的场景：上次退出时
-      // 队列可能是整个几千首的 WebDAV 音源。
-      final ok = session.mode == PlaybackMode.shuffle
-          ? false
-          : await _loadIncremental(
-              session.queue,
-              session.index,
-              initialPosition: session.position,
-              preload: true,
-            );
-      if (session.isCancelled) return;
-      if (!ok) {
-        final sourceQueue = await _sourceResolver.buildPlaybackSourceQueue(
-          session.queue,
-        );
-        if (session.isCancelled) return;
-        final generation = await _loadPlaybackSourceQueue(
-          sourceQueue,
-          initialIndex: session.index,
-          initialPosition: session.position,
-          preload: true,
-        );
-        if (generation == _loadGeneration) {
-          _setLoadedRange(0, session.queue.length - 1);
-        }
+      bool isCancelled() => session.isCancelled || _userCancelledRestore;
+      final committed = await _loadInitialSources(
+        session.queue,
+        session.index,
+        generation: generation,
+        incremental:
+            session.mode != PlaybackMode.shuffle &&
+            session.queue.length > _incrementalThreshold,
+        initialPosition: session.position,
+        isCancelled: isCancelled,
+      );
+      if (!committed || isCancelled() || generation != _window.generation) {
+        return;
       }
-      if (session.isCancelled) return;
+
+      final engineDuration = _engine.duration;
+      if (engineDuration != null) {
+        duration.value = engineDuration;
+      }
+      bufferedPosition.value = _engine.bufferedPosition;
+
       if (session.position > Duration.zero) {
         await _seekRestoredPosition(session.position);
       }
-      if (session.isCancelled) return;
+      if (session.isCancelled ||
+          _userCancelledRestore ||
+          generation != _window.generation) {
+        return;
+      }
+
       await _applyPlaybackMode(session.mode);
-      if (session.isCancelled) return;
+      if (session.isCancelled ||
+          _userCancelledRestore ||
+          generation != _window.generation) {
+        return;
+      }
+
       session
         ..sourcePrepared = true
         ..seekApplied = true;
       position.value = session.position;
       _emitSnapshot(force: true);
+
+      if (!_window.isFullQueue) {
+        unawaited(_fillQueueInBackground(session.queue, generation));
+      }
     } catch (e, s) {
+      if (session.isCancelled ||
+          _userCancelledRestore ||
+          generation != _window.generation ||
+          _isLoadInterruption(e)) {
+        return;
+      }
       AppLog.instance.e(_logTag, '恢复播放进度失败', e, s);
+      if (generation == _window.generation) {
+        _window.invalidate();
+        try {
+          await _engine.stop();
+        } catch (_) {}
+      }
       session.prepareFailed = true;
     }
   }
 
-  Future<void> _startPlayback() async {
+  Future<void> _startPlayback({int? expectedGeneration}) async {
     _debugLog('startPlayback song=${currentSong.value?.title ?? 'none'}');
-    await MediaNotificationService.init(force: true);
+    if (queue.value.isEmpty) return;
+    if (expectedGeneration != null &&
+        expectedGeneration != _window.generation) {
+      return;
+    }
+
+    try {
+      if (_initMediaNotificationOverride != null) {
+        await _initMediaNotificationOverride();
+      } else {
+        await MediaNotificationService.init(force: true);
+      }
+    } catch (e, s) {
+      AppLog.instance.w(_logTag, '初始化媒体通知失败，继续播放', e, s);
+    }
+
+    await _ensureRestoredPlaybackReady();
+    if (expectedGeneration != null &&
+        expectedGeneration != _window.generation) {
+      return;
+    }
+    if (queue.value.isEmpty) return;
+
+    if (!_engine.hasAudioSources ||
+        !_window.isActiveFor(_window.generation) ||
+        _engine.processingState == ProcessingState.idle) {
+      final list = queue.value;
+      final idx = currentIndex.value.clamp(0, list.length - 1);
+      final targetPos = position.value > Duration.zero ? position.value : null;
+      final recovered = await _loadQueueInternal(
+        list,
+        idx,
+        initialPosition: targetPos,
+        autoPlay: false,
+        applyLogicalQueue: false,
+      );
+      if (!recovered || !_window.isActiveFor(_window.generation)) {
+        return;
+      }
+      final session = _restoreSession;
+      if (session != null && session.prepareFailed) {
+        _restoreSession = null;
+      }
+    }
+
+    final playGen = _window.generation;
     final active = await _setAudioSessionActive(true);
     if (!active) {
-      throw Exception('Failed to activate audio session');
+      AppLog.instance.w(_logTag, '激活音频会话失败，取消起播');
+      if (playGen == _window.generation) {
+        isPlaying.value = false;
+        _emitSnapshot(force: true);
+      }
+      return;
     }
-    await _ensureRestoredPlaybackReady();
-    await _player.play();
+    if ((expectedGeneration != null &&
+            expectedGeneration != _window.generation) ||
+        playGen != _window.generation) {
+      return;
+    }
+
+    _triggerEnginePlay(playGen);
     _completeRestoreSessionIfReady();
     _startBackgroundAudioKeepAliveIfNeeded();
+  }
+
+  void _triggerEnginePlay(int generation) {
+    if (!_window.isActiveFor(generation)) return;
+    isPlaying.value = true;
+    _emitSnapshot(force: true);
+    unawaited(
+      _engine.play().catchError((Object e, StackTrace s) {
+        if (generation != _window.generation || _isLoadInterruption(e)) {
+          return;
+        }
+        AppLog.instance.e(_logTag, '播放器起播失败', e, s);
+        if (generation == _window.generation) {
+          isPlaying.value = false;
+          _emitSnapshot(force: true);
+        }
+      }),
+    );
   }
 
   Future<void> _pausePlayback() async {
     _debugLog('pausePlayback song=${currentSong.value?.title ?? 'none'}');
     _stopBackgroundAudioKeepAlive();
-    await _player.pause();
+    try {
+      await _engine.pause();
+    } catch (e, s) {
+      AppLog.instance.w(_logTag, '暂停播放失败', e, s);
+    }
     _syncPositionFromPlayer(
       allowZeroOverride: !(_restoreSession?.protectPosition ?? false),
     );
+    isPlaying.value = false;
+    _emitSnapshot(force: true);
     await _playbackPersistence.persistNow();
     await _setAudioSessionActive(false);
   }
@@ -1117,13 +1380,11 @@ class PlayerService with WidgetsBindingObserver {
     try {
       final active = await _setAudioSessionActive(true);
       if (!active) return;
-      if (!_player.playing && currentSong.value != null) {
-        await _player.play();
+      if (!_engine.playing && currentSong.value != null) {
+        _triggerEnginePlay(_window.generation);
       }
-    } catch (e) {
-      if (kDebugMode) {
-        debugPrint('PlayerService interruption resume failed: $e');
-      }
+    } catch (e, s) {
+      AppLog.instance.w(_logTag, '音频中断后恢复播放失败', e, s);
     }
   }
 
@@ -1158,36 +1419,28 @@ class PlayerService with WidgetsBindingObserver {
     if (!isPlaying.value || currentSong.value == null) return;
     try {
       await _setAudioSessionActive(true);
-      final processing = _player.processingState;
-      if (processing == ProcessingState.idle) {
+      final processing = _engine.processingState;
+      if (processing == ProcessingState.idle ||
+          !_engine.hasAudioSources ||
+          !_window.isActiveFor(_window.generation)) {
         final list = queue.value;
         final idx = currentIndex.value;
         if (list.isNotEmpty && idx >= 0 && idx < list.length) {
-          final pos = position.value;
-          final sourceQueue = await _sourceResolver.buildPlaybackSourceQueue(
+          await _loadQueueInternal(
             list,
+            idx,
+            initialPosition: position.value,
+            autoPlay: true,
+            applyLogicalQueue: false,
           );
-          final generation = await _loadPlaybackSourceQueue(
-            sourceQueue,
-            initialIndex: idx,
-            initialPosition: pos,
-            preload: true,
-          );
-          // 整队列重新建源装载完了，不管之前是不是走的增量加载，现在都是
-          // 全量状态——不重置的话 _loadedLo/_loadedHi 还留着旧区间，next/
-          // previous 的按需补齐会以为有些其实已经装好的下标还没加载。
-          if (generation == _loadGeneration) {
-            _setLoadedRange(0, list.length - 1);
-          }
+          return;
         }
       }
-      if (!_player.playing) {
-        await _player.play();
+      if (!_engine.playing) {
+        _triggerEnginePlay(_window.generation);
       }
-    } catch (e) {
-      if (kDebugMode) {
-        debugPrint('PlayerService ensure audible playback failed: $e');
-      }
+    } catch (e, s) {
+      AppLog.instance.w(_logTag, '恢复前台有声播放失败', e, s);
     }
   }
 
@@ -1198,7 +1451,9 @@ class PlayerService with WidgetsBindingObserver {
     if (preparing != null) {
       await preparing;
     }
-    if (session.isCancelled || session.seekApplied) return;
+    if (session.isCancelled || session.prepareFailed || session.seekApplied) {
+      return;
+    }
     await _seekRestoredPosition(session.position);
     session.seekApplied = true;
   }
@@ -1208,11 +1463,11 @@ class PlayerService with WidgetsBindingObserver {
     position.value = restored;
     _emitSnapshot(force: true);
     try {
-      await _player.seek(restored);
+      await _engine.seek(restored);
     } finally {
       _isSeeking = false;
-      if (_player.position > Duration.zero) {
-        position.value = _player.position;
+      if (_engine.position > Duration.zero) {
+        position.value = _engine.position;
       } else {
         position.value = restored;
       }
@@ -1227,38 +1482,52 @@ class PlayerService with WidgetsBindingObserver {
     _restoreSession = null;
   }
 
-  Future<void> _clearRestoreSession() async {
+  Future<void> _clearRestoreSession({bool abortLoad = true}) async {
+    _userCancelledRestore = true;
     final session = _restoreSession;
     if (session == null) return;
+    if (abortLoad && !session.sourcePrepared) {
+      _window.invalidate();
+      try {
+        await _engine.stop();
+      } catch (_) {}
+    }
     await session.cancel();
     if (identical(_restoreSession, session)) _restoreSession = null;
   }
 
   Future<bool> _setAudioSessionActive(bool active) async {
-    final session = _audioSession ?? await AudioSession.instance;
-    _audioSession = session;
+    final override = _setAudioSessionActiveOverride;
+    if (override != null) {
+      return override(active);
+    }
     try {
+      final session = _audioSession ?? await AudioSession.instance;
+      _audioSession = session;
       _debugLog('audioSession setActive($active)');
       return await session.setActive(active);
-    } catch (e) {
-      if (kDebugMode) {
-        debugPrint('PlayerService audio session setActive($active) failed: $e');
-      }
+    } catch (e, s) {
+      AppLog.instance.w(_logTag, 'audioSession setActive($active) 失败', e, s);
       return !active;
     }
   }
 
   Future<void> _applyPlaybackMode(PlaybackMode mode) async {
-    if (mode == PlaybackMode.shuffle) {
-      await _player.setLoopMode(LoopMode.all);
-      await _player.setShuffleModeEnabled(true);
-      await _player.shuffle();
-      return;
+    _applyingPlaybackMode = true;
+    try {
+      if (mode == PlaybackMode.shuffle) {
+        await _engine.setLoopMode(LoopMode.all);
+        await _engine.setShuffleModeEnabled(true);
+        await _engine.shuffle();
+        return;
+      }
+      await _engine.setLoopMode(
+        mode == PlaybackMode.single ? LoopMode.one : LoopMode.all,
+      );
+      await _engine.setShuffleModeEnabled(false);
+    } finally {
+      _applyingPlaybackMode = false;
     }
-    await _player.setShuffleModeEnabled(false);
-    await _player.setLoopMode(
-      mode == PlaybackMode.single ? LoopMode.one : LoopMode.all,
-    );
   }
 
   bool _shouldIgnoreZeroPosition(Duration value) {
@@ -1278,7 +1547,7 @@ class PlayerService with WidgetsBindingObserver {
 
   void _syncPositionFromPlayer({bool allowZeroOverride = true}) {
     if (_isSeeking) return;
-    final playerPosition = _player.position;
+    final playerPosition = _engine.position;
     if (playerPosition < Duration.zero) return;
     if (!allowZeroOverride &&
         playerPosition == Duration.zero &&
@@ -1291,7 +1560,7 @@ class PlayerService with WidgetsBindingObserver {
   Duration _positionForPersistence() {
     final session = _restoreSession;
     if (session != null && session.protectPosition) {
-      if (_player.position > Duration.zero) return _player.position;
+      if (_engine.position > Duration.zero) return _engine.position;
       return session.position;
     }
     return position.value;
@@ -1303,230 +1572,340 @@ class PlayerService with WidgetsBindingObserver {
     return list[nextIndex];
   }
 
-  void _applyLogicalQueue(List<SongEntity> songs, int currentQueueIndex) {
-    queue.value = songs;
+  void _applyLogicalQueue(
+    List<SongEntity> songs,
+    int currentQueueIndex, {
+    Duration? initialPosition,
+  }) {
+    queue.value = List<SongEntity>.unmodifiable(songs);
     if (songs.isEmpty) {
       currentIndex.value = -1;
       currentSong.value = null;
+      position.value = Duration.zero;
+      bufferedPosition.value = Duration.zero;
+      duration.value = null;
       _emitSnapshot(force: true);
       return;
     }
-    // Clamp defensively: callers can pass an index derived from a since-changed
-    // queue (e.g. error handling after the queue shrank), which would throw.
     final safeIndex = currentQueueIndex.clamp(0, songs.length - 1);
-    if (currentSong.value?.id != songs[safeIndex].id) {
-      position.value = Duration.zero;
+    _applyCurrentLogicalSelection(
+      songs,
+      safeIndex,
+      initialPosition: initialPosition,
+      forceResetPosition: true,
+    );
+  }
+
+  void _applyCurrentLogicalSelection(
+    List<SongEntity> songs,
+    int safeIndex, {
+    Duration? initialPosition,
+    bool forceResetPosition = false,
+  }) {
+    final targetSong = songs[safeIndex];
+    final songChanged = currentSong.value?.id != targetSong.id;
+    if (songChanged || forceResetPosition) {
+      position.value = initialPosition ?? Duration.zero;
       bufferedPosition.value = Duration.zero;
-      duration.value = songs[safeIndex].durationMs == null
-          ? null
-          : Duration(milliseconds: songs[safeIndex].durationMs!);
+      if (songChanged || duration.value == null) {
+        duration.value = targetSong.durationMs == null
+            ? null
+            : Duration(milliseconds: targetSong.durationMs!);
+      }
     }
     currentIndex.value = safeIndex;
-    currentSong.value = songs[safeIndex];
-    _metadataPersister.maybeProbe(songs[safeIndex]);
-    _hydrateAndSetCurrentSong(songs[safeIndex]);
+    if (songChanged) {
+      currentSong.value = targetSong;
+    }
+    _prefetchTriggeredIndex = -1;
+    if (_enableSideEffects) {
+      _metadataPersister.maybeProbe(targetSong);
+      _metadataPersister.scheduleDeferredProbe(targetSong);
+      _hydrateAndSetCurrentSong(targetSong);
+    }
     _emitSnapshot(force: true);
   }
 
-  /// 正在进行的 `setAudioSources`，以及它的代号。
-  ///
-  /// just_audio 的 `load` 不可重入：上一次还没走完就再调一次，前一次会以
-  /// "Loading interrupted" 失败。而失败会走进 [_handlePlayerError]，那里又会再装载
-  /// 一次 —— 于是用户连点两首歌就能把自己卡在原地。这里把装载串行化，并且**后来
-  /// 的请求赢**：排队期间又来了新的装载，前面那个直接放弃，不去覆盖用户最新的选择。
-  int _loadGeneration = 0;
-  Future<void>? _pendingLoad;
-
-  Future<int> _loadPlaybackSourceQueue(
-    PlaybackSourceQueue sourceQueue, {
-    required int initialIndex,
-    Duration? initialPosition,
-    bool preload = false,
-  }) async {
-    final generation = ++_loadGeneration;
-
-    final previous = _pendingLoad;
-    if (previous != null) {
-      // 前一次的成败与本次无关：它自己的调用方会处理，这里只负责等它腾出位置。
-      try {
-        await previous;
-      } catch (_) {}
-      // 等待期间又来了更新的装载请求——这次直接放弃，不调 setAudioSources。
-      // 返回的代号仍然是"我原本申请到的那个"，调用方（增量加载的后台填充）
-      // 靠它发现自己已经过期，不会带着一个作废的代号继续往队列里塞歌。
-      if (generation != _loadGeneration) return generation;
+  Future<AudioSource> _buildSourceForSong(
+    SongEntity song, {
+    bool forceRefresh = false,
+  }) {
+    final override = _sourceBuilderOverride;
+    if (override != null) {
+      return override(song, forceRefresh: forceRefresh);
     }
-
-    final future = _player.setAudioSources(
-      sourceQueue.sources,
-      initialIndex: initialIndex,
-      initialPosition: initialPosition,
-      preload: preload,
-    );
-    _pendingLoad = future;
-    try {
-      await future;
-    } finally {
-      if (identical(_pendingLoad, future)) _pendingLoad = null;
-    }
-    return generation;
+    return _sourceResolver.sourceForSong(song, forceRefresh: forceRefresh);
   }
 
-  // ------------------------------------------------------------ 增量加载队列
-  //
-  // 目标：点一首歌 / 恢复播放的耗时只取决于「这一首歌」能不能建源，跟队列有
-  // 多长无关。只用于 playQueue / 恢复播放这两个冷启动路径，且仅在非随机播放
-  // 模式下生效——理由见 lib 外的方案文档，这里不重复。
-  //
-  // 核心不变式：只要某个逻辑下标已经并入 just_audio 播放列表，它在 just_audio
-  // 里的物理下标就**等于**这个逻辑下标本身——只会往队头/队尾接，不做稀疏乱序
-  // 拼接。`_indexSub`、播放持久化、`_handlePlayerError` 全都直接拿
-  // `queue.value[idx]`，靠的就是这条假设。
+  Future<List<AudioSource>?> _buildSourceList(
+    List<SongEntity> songs, {
+    String? forceRefreshSongId,
+    bool Function()? isCancelled,
+  }) async {
+    if (isCancelled?.call() ?? false) return null;
+    final stopwatch = Stopwatch()..start();
+    final sources = List<AudioSource?>.filled(songs.length, null);
+    const batchSize = 24;
+    for (var offset = 0; offset < songs.length; offset += batchSize) {
+      if (isCancelled?.call() ?? false) return null;
+      final end = (offset + batchSize).clamp(0, songs.length);
+      await Future.wait([
+        for (var i = offset; i < end; i++)
+          _buildSourceForSong(
+            songs[i],
+            forceRefresh:
+                forceRefreshSongId != null && songs[i].id == forceRefreshSongId,
+          ).then((source) => sources[i] = source),
+      ]);
+    }
+    if (isCancelled?.call() ?? false) return null;
+    if (stopwatch.elapsedMilliseconds > 500) {
+      _debugLog(
+        'Resolved ${songs.length} playback sources in ${stopwatch.elapsedMilliseconds}ms',
+      );
+    }
+    return sources.cast<AudioSource>();
+  }
 
-  /// 只建目标歌的源、立即装载，队列其余部分交给 [_fillQueueInBackground]
-  /// 异步补上。失败返回 false，调用方应当回退到整队列建源（唯一能保证「这次
-  /// 真的能放」的路径，代价是变慢，但至少正确）。
-  Future<bool> _loadIncremental(
+  Future<bool> _loadInitialSources(
+    List<SongEntity> songs,
+    int index, {
+    required int generation,
+    required bool incremental,
+    Duration? initialPosition,
+    String? forceRefreshSongId,
+    bool Function()? isCancelled,
+  }) async {
+    bool cancelled() =>
+        generation != _window.generation || (isCancelled?.call() ?? false);
+    if (cancelled()) return false;
+    final song = songs[index];
+    final sources = incremental
+        ? [
+            await _buildSourceForSong(
+              song,
+              forceRefresh: song.id == forceRefreshSongId,
+            ),
+          ]
+        : await _buildSourceList(
+            songs,
+            forceRefreshSongId: forceRefreshSongId,
+            isCancelled: cancelled,
+          );
+    if (sources == null || cancelled()) return false;
+    await _engine.setAudioSources(
+      sources,
+      initialIndex: incremental ? 0 : index,
+      initialPosition: initialPosition,
+      preload: true,
+    );
+    if (cancelled()) return false;
+    return _window.commitInitialLoad(
+      generation: generation,
+      origin: incremental ? index : 0,
+      loadedCount: sources.length,
+    );
+  }
+
+  Future<bool> _loadQueueInternal(
     List<SongEntity> playable,
     int actualIndex, {
     Duration? initialPosition,
-    bool preload = false,
+    bool autoPlay = true,
+    String? forceRefreshSongId,
+    bool applyLogicalQueue = true,
   }) async {
-    final AudioSource source;
+    if (playable.isEmpty) {
+      await stopAndClear();
+      return false;
+    }
+    final safeIndex = actualIndex.clamp(0, playable.length - 1);
+    final generation = _window.beginLoad(queueLength: playable.length);
+
+    if (applyLogicalQueue) {
+      _applyLogicalQueue(playable, safeIndex, initialPosition: initialPosition);
+    }
+
+    final isIncremental =
+        playbackMode.value != PlaybackMode.shuffle &&
+        playable.length > _incrementalThreshold;
+
+    Future<bool> loadOnce({bool forceRefreshCurrent = false}) =>
+        _loadInitialSources(
+          playable,
+          safeIndex,
+          generation: generation,
+          incremental: isIncremental,
+          initialPosition: initialPosition,
+          forceRefreshSongId: forceRefreshCurrent
+              ? playable[safeIndex].id
+              : forceRefreshSongId,
+        );
+
+    var loaded = false;
     try {
-      source = await _sourceResolver.sourceForSong(playable[actualIndex]);
+      loaded = await loadOnce();
     } catch (e, s) {
-      AppLog.instance.w(_logTag, '增量装载建源失败，回退整队列建源', e, s);
+      if (generation != _window.generation || _isLoadInterruption(e)) {
+        return false;
+      }
+      AppLog.instance.w(_logTag, '装载音源失败，准备检查是否重试', e, s);
+      final current = playable[safeIndex];
+      if (_shouldRetryRemoteLoad(current, e)) {
+        try {
+          await _engine.stop();
+        } catch (_) {}
+        if (generation != _window.generation) return false;
+        await _clearRemoteCacheForSong(current);
+        if (generation != _window.generation) return false;
+        try {
+          loaded = await loadOnce(forceRefreshCurrent: true);
+        } catch (e2, s2) {
+          if (generation != _window.generation || _isLoadInterruption(e2)) {
+            return false;
+          }
+          AppLog.instance.e(_logTag, '装载音源重试仍失败', e2, s2);
+          loaded = false;
+        }
+      }
+    }
+
+    if (generation != _window.generation) {
       return false;
     }
 
-    final int generation;
-    try {
-      generation = await _loadPlaybackSourceQueue(
-        PlaybackSourceQueue(songs: [playable[actualIndex]], sources: [source]),
-        initialIndex: 0,
-        initialPosition: initialPosition,
-        preload: preload,
+    if (!loaded) {
+      final failedGen = _window.invalidate();
+      try {
+        await _engine.stop();
+      } catch (_) {}
+      if (_window.generation == failedGen) {
+        isPlaying.value = false;
+        _emitSnapshot(force: true);
+      }
+      return false;
+    }
+
+    final engineDuration = _engine.duration;
+    if (engineDuration != null) {
+      duration.value = engineDuration;
+    }
+    bufferedPosition.value = _engine.bufferedPosition;
+
+    if (playbackMode.value == PlaybackMode.shuffle) {
+      _applyingPlaybackMode = true;
+      try {
+        await _engine.setShuffleModeEnabled(true);
+        await _engine.shuffle();
+      } finally {
+        _applyingPlaybackMode = false;
+      }
+    }
+
+    if (generation != _window.generation) return false;
+
+    if (_enableSideEffects) {
+      final song = playable[safeIndex];
+      _sourceResolver.warmupPlaybackSources(
+        song,
+        nextSong: _nextSongForIndex(playable, safeIndex),
       );
-    } catch (e, s) {
-      AppLog.instance.w(_logTag, '增量装载首曲失败，回退整队列建源', e, s);
-      return false;
+      unawaited(_prefetchUpcoming());
     }
 
-    // 这次装载在排队等待期间被更新的请求取代了——不算失败（那个更新的请求会
-    // 自己把播放器带到正确状态），但没必要再为这份已经过期的队列跑后台填充。
-    if (generation == _loadGeneration) {
-      _setLoadedRange(actualIndex, actualIndex);
-      unawaited(_fillQueueInBackground(playable, actualIndex, generation));
+    if (!_window.isFullQueue) {
+      unawaited(_fillQueueInBackground(playable, generation));
     }
+
+    if (autoPlay) {
+      await _startPlayback(expectedGeneration: generation);
+    } else if (_engine.playing) {
+      await _pausePlayback();
+    }
+
     return true;
   }
 
-  /// 按「先补后面、再补前面」的顺序，把 [playable] 里除 [actualIndex] 之外的
-  /// 部分陆续接上 just_audio 播放列表。
-  ///
-  /// 先补后面是因为「下一首」比「上一首」常用得多，优先让顺着往下播不用等。
-  /// 每一步都先并发建源（复用 [PlaybackSourceResolver.buildPlaybackSourceQueue]，
-  /// 跟 playQueue 整队列建源用的是同一套并发逻辑），再一次性 `addAudioSources`/
-  /// `insertAudioSources` 接上，不是一首首插——那样会让 just_audio 的播放列表
-  /// 中途处于「乱序」状态更久，也更容易撞见平台层的重入限制。
-  ///
-  /// [generation] 是这次装载在 [_loadPlaybackSourceQueue] 里拿到的代号：期间
-  /// 只要 [_loadGeneration] 变了（用户切到了别的队列），立刻放弃——不然一个
-  /// 几千首的后台填充任务可能在用户已经在听别的歌之后，还在悄悄往一个已经不
-  /// 相关的播放列表里塞歌。
+  Future<T> _serializeAppend<T>(Future<T> Function() action) {
+    final completer = Completer<T>();
+    _appendChain = _appendChain.then((_) async {
+      try {
+        completer.complete(await action());
+      } catch (e, s) {
+        completer.completeError(e, s);
+      }
+    });
+    return completer.future;
+  }
+
   Future<void> _fillQueueInBackground(
     List<SongEntity> playable,
-    int actualIndex,
     int generation,
   ) async {
     try {
-      if (actualIndex + 1 < playable.length) {
-        final suffixQueue = await _sourceResolver.buildPlaybackSourceQueue(
-          playable.sublist(actualIndex + 1),
+      while (_window.isActiveFor(generation) && !_window.isFullQueue) {
+        final startOffset = _window.loadedCount;
+        final batchSize = startOffset == 1
+            ? _backgroundFirstBatchSize
+            : _backgroundBatchSize;
+        final indices = _window.logicalIndicesForRange(startOffset, batchSize);
+        if (indices.isEmpty) break;
+
+        final batchSongs = [for (final idx in indices) playable[idx]];
+        final built = await _buildSourceList(
+          batchSongs,
+          isCancelled: () => !_window.isActiveFor(generation),
         );
-        if (generation != _loadGeneration) return;
-        await _player.addAudioSources(suffixQueue.sources);
-        if (generation != _loadGeneration) return;
-        _loadedHi = playable.length - 1;
-      }
-      if (actualIndex > 0) {
-        final prefixQueue = await _sourceResolver.buildPlaybackSourceQueue(
-          playable.sublist(0, actualIndex),
-        );
-        if (generation != _loadGeneration) return;
-        await _player.insertAudioSources(0, prefixQueue.sources);
-        if (generation != _loadGeneration) return;
-        _loadedLo = 0;
+        if (built == null || !_window.isActiveFor(generation)) return;
+
+        await _serializeAppend(() async {
+          if (!_window.isActiveFor(generation)) return;
+          final actualLoaded = _window.loadedCount;
+          final skip = actualLoaded - startOffset;
+          if (skip >= built.length) return;
+          final toAdd = skip > 0 ? built.sublist(skip) : built;
+          if (toAdd.isEmpty) return;
+          await _engine.addAudioSources(toAdd);
+          if (!_window.isActiveFor(generation)) return;
+          _window.commitAppended(generation: generation, count: toAdd.length);
+        });
       }
     } catch (e, s) {
       // 后台补全失败不影响正在播的这首——真播到还没补上的那首时，
-      // _handlePlayerError 会走它自己的整队列重建兜底。
+      // _switchToLogicalIndex / _handlePlayerError 会兜底重建。
       AppLog.instance.w(_logTag, '后台补全播放队列失败', e, s);
     }
   }
 
-  /// [next] / [previous] 在目标下标还没并入 just_audio 播放列表时的兜底：只有
-  /// 目标正好紧邻已加载区间的边界（`hi+1` 或 `lo-1`）时才处理——单独建这一首
-  /// 的源，跟建当前这首一样快。落在区间外（远跳）的情况不在这里处理，调用方
-  /// 各自决定怎么退化。
-  Future<void> _ensureLogicalIndexLoaded(
-    int index, {
-    required bool forward,
-  }) async {
-    final lo = _loadedLo;
-    final hi = _loadedHi;
-    // null 表示没有走增量加载（随机播放、或远跳之后已经整队列装载完）——
-    // 那种情况下队列要么整段都在，要么整段都不在，不需要这层兜底。
-    if (lo == null || hi == null) return;
-    if (index >= lo && index <= hi) return;
-
-    final list = queue.value;
-    if (index < 0 || index >= list.length) return;
-    if (forward && index != hi + 1) return;
-    if (!forward && index != lo - 1) return;
-
-    final generation = _loadGeneration;
-    try {
-      final source = await _sourceResolver.sourceForSong(list[index]);
-      if (generation != _loadGeneration) return;
-      if (forward) {
-        await _player.addAudioSources([source]);
-        if (generation != _loadGeneration) return;
-        _loadedHi = index;
-      } else {
-        await _player.insertAudioSources(0, [source]);
-        if (generation != _loadGeneration) return;
-        _loadedLo = index;
-      }
-    } catch (e, s) {
-      AppLog.instance.w(_logTag, '按需补齐下标 $index 失败', e, s);
+  Future<int?> _ensureNextLogicalLoaded(
+    List<SongEntity> list,
+    int targetLogical,
+    int generation,
+  ) async {
+    if (!_window.isActiveFor(generation)) return null;
+    final existing = _window.physicalIndexOf(targetLogical);
+    if (existing != null) return existing;
+    if (_window.rotatedOffsetOf(targetLogical) != _window.loadedCount) {
+      return null;
     }
-  }
 
-  /// [skipToIndex] 跳到增量加载区间之外的下标时的兜底：沿用整队列重新建源
-  /// 装载，装载完成后整条队列都在 just_audio 里了，回到「全量加载」状态。
-  ///
-  /// 这类「跳到队列里很远的一首」本次没有做增量化——要正确处理需要支持稀疏
-  /// 区间的物理下标换算，复杂度和收益不成比例，见方案文档。
-  Future<void> _reloadForFarJump(int index) async {
-    final list = queue.value;
-    if (index < 0 || index >= list.length) return;
-    final wasPlaying = _player.playing;
     try {
-      final sourceQueue = await _sourceResolver.buildPlaybackSourceQueue(list);
-      final generation = await _loadPlaybackSourceQueue(
-        sourceQueue,
-        initialIndex: index,
-      );
-      if (generation == _loadGeneration) {
-        _setLoadedRange(0, list.length - 1);
-      }
-      if (wasPlaying) {
-        await _startPlayback();
-      }
+      final source = await _buildSourceForSong(list[targetLogical]);
+      return await _serializeAppend<int?>(() async {
+        if (!_window.isActiveFor(generation)) return null;
+        final alreadyLoaded = _window.physicalIndexOf(targetLogical);
+        if (alreadyLoaded != null) return alreadyLoaded;
+        if (_window.rotatedOffsetOf(targetLogical) != _window.loadedCount) {
+          return null;
+        }
+        await _engine.addAudioSources([source]);
+        if (!_window.isActiveFor(generation)) return null;
+        _window.commitAppended(generation: generation, count: 1);
+        return _window.physicalIndexOf(targetLogical);
+      });
     } catch (e, s) {
-      AppLog.instance.e(_logTag, '跳转到下标 $index 失败', e, s);
+      AppLog.instance.w(_logTag, '按需补齐下标 $targetLogical 失败', e, s);
+      return null;
     }
   }
 
@@ -1539,16 +1918,18 @@ class PlayerService with WidgetsBindingObserver {
     if (idx >= 0) {
       final updatedQueue = [...list];
       updatedQueue[idx] = next;
-      queue.value = updatedQueue;
+      queue.value = List<SongEntity>.unmodifiable(updatedQueue);
     }
 
     final current = currentSong.value;
     if (current != null && current.id == next.id) {
       currentSong.value = next;
-      _sourceResolver.warmupPlaybackSources(
-        next,
-        nextSong: _nextSongForIndex(queue.value, currentIndex.value),
-      );
+      if (_enableSideEffects) {
+        _sourceResolver.warmupPlaybackSources(
+          next,
+          nextSong: _nextSongForIndex(queue.value, currentIndex.value),
+        );
+      }
       _emitSnapshot(force: true);
     }
   }
@@ -1567,9 +1948,16 @@ class PlayerService with WidgetsBindingObserver {
   void refreshSongMetadata(SongEntity next) => _handleSongPersisted(next);
 
   Future<void> dispose() async {
-    WidgetsBinding.instance.removeObserver(this);
-    AppPlaybackVolumeSettings.volume.removeListener(_handleAppVolumeChanged);
+    if (_observeLifecycle) {
+      WidgetsBinding.instance.removeObserver(this);
+    }
+    if (_enableSideEffects) {
+      AppPlaybackVolumeSettings.volume.removeListener(_handleAppVolumeChanged);
+    }
     cancelSleepTimer();
+    _snapshotTimer?.cancel();
+    _snapshotTimer = null;
+    _playbackPersistence.cancelTimer();
     await _positionSub?.cancel();
     await _durationSub?.cancel();
     await _bufferSub?.cancel();
@@ -1582,6 +1970,6 @@ class PlayerService with WidgetsBindingObserver {
     await _becomingNoisySub?.cancel();
     _stopBackgroundAudioKeepAlive();
     await _setAudioSessionActive(false);
-    await _player.dispose();
+    await _engine.dispose();
   }
 }

@@ -1,21 +1,23 @@
 import 'dart:math';
-import 'package:nagomusic/app/theme/app_icons.dart';
 
 import 'package:flutter/material.dart';
 
 import '../../../app/state/song_state.dart';
-import '../../../app/theme/app_colors.dart';
-import '../../../app/theme/app_radii.dart';
+import '../../../app/theme/tokens.dart';
 import '../../../components/index.dart';
 
 class HomeRecommendationSection extends StatefulWidget {
   final List<SongEntity> songs;
+  final String? currentSongId;
+  final bool isPlaying;
   final VoidCallback onPlayAll;
   final ValueChanged<SongEntity> onTapSong;
 
   const HomeRecommendationSection({
     super.key,
     required this.songs,
+    this.currentSongId,
+    this.isPlaying = false,
     required this.onPlayAll,
     required this.onTapSong,
   });
@@ -27,14 +29,18 @@ class HomeRecommendationSection extends StatefulWidget {
 
 class _HomeRecommendationSectionState extends State<HomeRecommendationSection> {
   final PageController _pageController = PageController();
+  int _currentPage = 0;
 
   @override
   void didUpdateWidget(covariant HomeRecommendationSection oldWidget) {
     super.didUpdateWidget(oldWidget);
     final oldIds = oldWidget.songs.map((song) => song.id).join('|');
     final newIds = widget.songs.map((song) => song.id).join('|');
-    if (oldIds != newIds && _pageController.hasClients) {
-      _pageController.jumpToPage(0);
+    if (oldIds != newIds) {
+      _currentPage = 0;
+      if (_pageController.hasClients) {
+        _pageController.jumpToPage(0);
+      }
     }
   }
 
@@ -46,7 +52,12 @@ class _HomeRecommendationSectionState extends State<HomeRecommendationSection> {
 
   @override
   Widget build(BuildContext context) {
+    final c = AppColors.of(context);
     final scheme = Theme.of(context).colorScheme;
+    final pageCount = (widget.songs.length + 2) ~/ 3;
+    final scale = MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.4);
+    final tileHeight = (64.0 * scale).ceilToDouble();
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -54,60 +65,93 @@ class _HomeRecommendationSectionState extends State<HomeRecommendationSection> {
           children: [
             Expanded(
               child: Text(
-                '根据你喜欢的歌曲推荐',
-                style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                  fontSize: 17,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: -0.4,
+                '为你推荐',
+                style: AppTypography.section.strong.on(c.text),
+              ),
+            ),
+            if (pageCount > 1) ...[
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var index = 0; index < pageCount; index++) ...[
+                    if (index > 0) AppSpacing.wGapXs,
+                    AnimatedContainer(
+                      duration: AppMotion.fast,
+                      curve: AppMotion.curve,
+                      width: index == _currentPage
+                          ? AppSpacing.md
+                          : AppSpacing.xs,
+                      height: AppSpacing.xs,
+                      decoration: BoxDecoration(
+                        color: index == _currentPage
+                            ? scheme.primary
+                            : c.muted.withValues(alpha: 0.28),
+                        borderRadius: AppRadii.rPill,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              AppSpacing.wGapSm,
+            ],
+            if (widget.songs.isNotEmpty)
+              SoftIconButton(
+                icon: AppIcons.play,
+                tooltip: '播放全部',
+                onTap: widget.onPlayAll,
+                size: 32,
+                iconSize: 18,
+                radius: AppRadii.card,
+              ),
+          ],
+        ),
+        AppSpacing.gapMd,
+        if (widget.songs.isEmpty)
+          SurfaceCard(
+            padding: AppSpacing.card,
+            child: SizedBox(
+              width: double.infinity,
+              child: Padding(
+                padding: AppSpacing.vMd,
+                child: Text(
+                  '添加音乐或收藏几首喜欢的歌后，这里会出现更贴合你的推荐',
+                  textAlign: TextAlign.center,
+                  style: AppTypography.meta.on(c.muted),
                 ),
               ),
             ),
-            SoftIconButton(
-              icon: AppIcons.play,
-              tooltip: '播放全部',
-              onTap: widget.onPlayAll,
-              size: 34,
-              iconSize: 21,
-              radius: AppRadii.card,
-            ),
-          ],
-        ),
-        const SizedBox(height: 10),
-        if (widget.songs.isEmpty)
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(vertical: 28, horizontal: 20),
-            decoration: BoxDecoration(
-              color: scheme.surfaceContainerHigh,
-              borderRadius: BorderRadius.circular(AppRadii.panel),
-            ),
-            child: Text(
-              '收藏几首喜欢的歌后，这里会出现更贴合你的推荐',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: scheme.onSurfaceVariant),
-            ),
           )
         else
-          SizedBox(
-            height: 198,
-            child: PageView.builder(
-              controller: _pageController,
-              itemCount: (widget.songs.length + 2) ~/ 3,
-              itemBuilder: (context, pageIndex) {
-                final start = pageIndex * 3;
-                final end = min(start + 3, widget.songs.length);
-                return Column(
-                  children: widget.songs
-                      .sublist(start, end)
-                      .map(
-                        (song) => RecommendationSongTile(
+          SurfaceCard(
+            padding: AppSpacing.cardCompact,
+            child: SizedBox(
+              height: tileHeight * min(3, widget.songs.length),
+              child: PageView.builder(
+                controller: _pageController,
+                itemCount: pageCount,
+                onPageChanged: (page) {
+                  if (_currentPage != page) {
+                    setState(() => _currentPage = page);
+                  }
+                },
+                itemBuilder: (context, pageIndex) {
+                  final start = pageIndex * 3;
+                  final end = min(start + 3, widget.songs.length);
+                  final pageSongs = widget.songs.sublist(start, end);
+                  return Column(
+                    children: [
+                      for (final song in pageSongs)
+                        RecommendationSongTile(
+                          height: tileHeight,
                           song: song,
+                          isCurrent: widget.currentSongId == song.id,
+                          isPlaying: widget.isPlaying,
                           onTap: () => widget.onTapSong(song),
                         ),
-                      )
-                      .toList(),
-                );
-              },
+                    ],
+                  );
+                },
+              ),
             ),
           ),
       ],
@@ -116,60 +160,92 @@ class _HomeRecommendationSectionState extends State<HomeRecommendationSection> {
 }
 
 class RecommendationSongTile extends StatelessWidget {
+  final double height;
   final SongEntity song;
+  final bool isCurrent;
+  final bool isPlaying;
   final VoidCallback onTap;
 
   const RecommendationSongTile({
     super.key,
+    required this.height,
     required this.song,
+    required this.isCurrent,
+    required this.isPlaying,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
     final c = AppColors.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    final titleColor = isCurrent ? scheme.primary : c.text;
+    final artist = song.artist.trim().isEmpty ? '未知艺术家' : song.artist.trim();
+    final album = (song.album ?? '').trim();
+    final subtitle = album.isEmpty || album == '未知专辑'
+        ? artist
+        : '$artist · $album';
+
     return SizedBox(
-      height: 66,
+      height: height,
       child: InkWell(
-        borderRadius: BorderRadius.circular(AppRadii.card),
+        borderRadius: AppRadii.rCard,
         onTap: onTap,
-        child: Row(
-          children: [
-            ArtworkWidget(song: song, size: 52, borderRadius: AppRadii.chip),
-            const SizedBox(width: 11),
-            Expanded(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    song.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 14.5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    song.artist,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12, color: c.muted),
-                  ),
-                ],
+        child: Padding(
+          padding: AppSpacing.hXs,
+          child: Row(
+            children: [
+              ArtworkWidget(
+                song: song,
+                size: 48,
+                borderRadius: AppRadii.chip,
+                placeholder: LetterArtworkPlaceholder(
+                  label: song.title,
+                  size: 48,
+                  tintedBackground: true,
+                ),
               ),
-            ),
-            // 原来这里是一个孤零零的黑色 ▶ 图标，看不出是控件也不像卡片语言。
-            SoftIconButton(
-              icon: AppIcons.play,
-              onTap: onTap,
-              size: 28,
-              iconSize: 17,
-            ),
-            const SizedBox(width: 4),
-          ],
+              AppSpacing.wGapMd,
+              Expanded(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      song.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTypography.bodyLg.on(titleColor),
+                    ),
+                    AppSpacing.gapXs,
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTypography.caption.on(c.muted),
+                    ),
+                  ],
+                ),
+              ),
+              AppSpacing.wGapSm,
+              if (isCurrent)
+                Padding(
+                  padding: AppSpacing.hXs,
+                  child: PlayingBars(
+                    color: scheme.primary,
+                    animating: isPlaying,
+                  ),
+                )
+              else
+                SoftIconButton(
+                  icon: AppIcons.play,
+                  tooltip: '播放',
+                  onTap: onTap,
+                  size: 28,
+                  iconSize: 16,
+                ),
+            ],
+          ),
         ),
       ),
     );

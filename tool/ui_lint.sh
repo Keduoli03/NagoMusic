@@ -46,6 +46,22 @@ count_all() {
     | awk '{s+=$1} END {print s+0}'
 }
 
+# 声明了底栏、却没给滚动留白报备底栏的页面数。
+#
+# 底栏和迷你播放器是浮在正文**上面**的一层（见 AppPageScaffold 的 Stack），不占
+# 布局空间，所以可滚动区域必须自己在底部空出一块。`scrollableBottomPadding` 的
+# `hasBottomNav` 默认是 false —— 页面传了 `bottomNavIndex` 却忘了同步这个参数，
+# 留白就会少掉整条底栏的高度（默认的玻璃底栏是 126，漏掉就是最后几项被吃掉），
+# 而且编译和 analyze 全都不会报。这个指标就是替编译器盯住这处不一致。
+count_bottom_nav_desync() {
+  local f n=0
+  while IFS= read -r f; do
+    [[ -z "$f" ]] && continue
+    "$RG" -q --pcre2 'hasBottomNav:\s*!?[a-zA-Z]' "$f" || n=$((n + 1))
+  done < <("$RG" -l --pcre2 'bottomNavIndex:\s*(?!null)' "$LIB/pages" 2>/dev/null)
+  echo "$n"
+}
+
 measure() {
   echo "fontSize=$(count 'fontSize:\s*[0-9]')"
   echo "material_icons=$(count_all '\bIcons\.[a-z]')"
@@ -60,7 +76,8 @@ measure() {
   echo "raw_appbar=$(count 'appBar:\s*AppBar\(')"
   echo "raw_alert_dialog=$(count 'AlertDialog\(')"
   echo "raw_snackbar=$(count 'showSnackBar\(')"
-  echo "raw_switch=$(count '\b(SwitchListTile|CupertinoSwitch)\(')"
+  echo "raw_switch=$(count '\b(SwitchListTile|CupertinoSwitch|Switch(?:\.adaptive)?)\s*\(')"
+  echo "bottom_nav_padding_desync=$(count_bottom_nav_desync)"
 }
 
 case "${1:-}" in
@@ -73,12 +90,18 @@ if [[ ! -f "$BASELINE" ]]; then
   exit 1
 fi
 
+metrics=$(measure)
 fail=0
 while IFS='=' read -r key base; do
   base=${base%$'\r'}
   key=${key%$'\r'}
   [[ -z "$key" ]] && continue
-  cur=$(measure | grep "^$key=" | cut -d= -f2)
+  cur=$(awk -F= -v key="$key" '$1 == key { print $2 }' <<< "$metrics")
+  if [[ ! "$cur" =~ ^[0-9]+$ || ! "$base" =~ ^[0-9]+$ ]]; then
+    printf '无效的 UI 基线指标：%s=%s\n' "$key" "$base" >&2
+    exit 2
+  fi
+  metrics=$(awk -F= -v key="$key" '$1 != key' <<< "$metrics")
   if (( cur > base )); then
     printf '✗ %-20s %s → %s  (+%s)\n' "$key" "$base" "$cur" "$((cur - base))"
     fail=1
@@ -86,6 +109,11 @@ while IFS='=' read -r key base; do
     printf '✓ %-20s %s → %s  (-%s)\n' "$key" "$base" "$cur" "$((base - cur))"
   fi
 done < "$BASELINE"
+
+if [[ -n "$metrics" ]]; then
+  printf '缺少以下 UI 指标的基线：\n%s\n' "$metrics" >&2
+  exit 2
+fi
 
 if (( fail )); then
   echo

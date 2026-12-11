@@ -258,7 +258,7 @@ class SongsArtworkCoordinator {
             '[SongsArtwork] persist id=${song.id} asset=${updated.localAssetId} cover=${updated.localCoverPath}',
           );
         }
-        unawaited(_songDao.upsertSongs([updated]));
+        unawaited(_songDao.saveSongs([updated]));
         onSongUpdated(updated);
       }
       _rememberArtwork(song.id, bytes);

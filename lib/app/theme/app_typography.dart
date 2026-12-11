@@ -89,6 +89,14 @@ abstract final class AppTypography {
     fontWeight: FontWeight.w700,
     height: 1.2,
   );
+
+  /// 28 / w800 —— 关于页等品牌主视觉标题。
+  static const TextStyle hero = TextStyle(
+    fontSize: 28,
+    fontWeight: FontWeight.w800,
+    height: 1.2,
+    letterSpacing: -0.3,
+  );
 }
 
 /// 给 token 上色 / 微调的扩展。只提供这几个口子，避免又退化成到处手写 TextStyle。

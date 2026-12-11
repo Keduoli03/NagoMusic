@@ -58,7 +58,11 @@ class _RecentPlaybackPageState extends State<RecentPlaybackPage> {
     final recentSongsFuture = _statsService.fetchRecentSongs(limit: 50);
     final recentAlbumsFuture = _statsService.fetchRecentAlbums(limit: 50);
     final recentPlaylistsFuture = _statsService.fetchRecentPlaylists(limit: 50);
-    final playlistsFuture = _playlistsService.loadAll();
+    final playlistsFuture = recentPlaylistsFuture.then(
+      (stats) => _playlistsService.loadSummaries(
+        playlistIds: stats.map((stat) => stat.playlistId),
+      ),
+    );
 
     final recentSongs = await recentSongsFuture;
     final recentAlbums = await recentAlbumsFuture;
@@ -81,25 +85,23 @@ class _RecentPlaybackPageState extends State<RecentPlaybackPage> {
         .whereType<_RecentSongRow>()
         .toList();
 
+    final albumRepresentatives = <String, SongEntity>{};
+    for (final row in songRows) {
+      albumRepresentatives.putIfAbsent(
+        libraryAlbumName(row.song.album),
+        () => row.song,
+      );
+    }
     final albumRows = recentAlbums
         .map((stat) {
-          final match = songRows
-              .map((row) => row.song)
-              .where((song) {
-                final album = (song.album ?? '').trim().isEmpty
-                    ? '未知专辑'
-                    : song.album!.trim();
-                return album == stat.albumName;
-              })
-              .cast<SongEntity?>()
-              .firstWhere((song) => song != null, orElse: () => null);
+          final match = albumRepresentatives[stat.albumName];
           if (match == null) return null;
           return _RecentAlbumRow(representative: match, stat: stat);
         })
         .whereType<_RecentAlbumRow>()
         .toList();
 
-    final playlistMap = <String, PlaylistEntity>{
+    final playlistMap = <String, PlaylistSummary>{
       for (final playlist in playlists) playlist.id: playlist,
     };
     final playlistRows = recentPlaylists
@@ -132,7 +134,12 @@ class _RecentPlaybackPageState extends State<RecentPlaybackPage> {
       body: RefreshIndicator(
         onRefresh: _load,
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(10, 12, 10, 140),
+          padding: EdgeInsets.fromLTRB(
+            10,
+            12,
+            10,
+            AppPageScaffold.scrollableBottomPadding(context),
+          ),
           children: [
             _buildTabBar(context),
             const SizedBox(height: 16),
@@ -288,8 +295,8 @@ class _RecentPlaybackPageState extends State<RecentPlaybackPage> {
           child: Column(
             children: _playlists.map((row) {
               final subtitle = row.playlist.isFavorite
-                  ? '我喜欢 · ${row.playlist.songIds.length} 首 · 播放 ${row.stat.playCount} 次'
-                  : '${row.playlist.songIds.length} 首 · 播放 ${row.stat.playCount} 次';
+                  ? '我喜欢 · ${row.playlist.songCount} 首 · 播放 ${row.stat.playCount} 次'
+                  : '${row.playlist.songCount} 首 · 播放 ${row.stat.playCount} 次';
               return AppListTile(
                 leading: Container(
                   width: 46,
@@ -354,7 +361,7 @@ class _RecentAlbumRow {
 }
 
 class _RecentPlaylistRow {
-  final PlaylistEntity playlist;
+  final PlaylistSummary playlist;
   final PlaylistPlaybackStat stat;
 
   const _RecentPlaylistRow({required this.playlist, required this.stat});

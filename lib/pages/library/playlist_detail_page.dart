@@ -268,9 +268,14 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage>
           final totalCount = _songs.value.length;
           final selectedCount = selection.length;
           final isAllSelected = totalCount > 0 && selectedCount == totalCount;
-          final bottomInset =
-              MediaQuery.of(context).padding.bottom +
-              (multiSelect.value ? 160 : 80);
+          // 多选态把底栏和迷你播放器都撤掉了，换成一条选择操作栏 —— 那时留白
+          // 按操作栏算，其余情况一律交给 helper，别手算。
+          final bottomInset = AppPageScaffold.scrollableBottomPadding(
+            context,
+            hasBottomNav: !multiSelect.value,
+            showMiniPlayer: !multiSelect.value,
+            minPadding: multiSelect.value ? 160 : 24,
+          );
           return _loading.value
               ? const Center(child: CircularProgressIndicator())
               : playlist == null

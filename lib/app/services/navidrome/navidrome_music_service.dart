@@ -119,10 +119,7 @@ class NavidromeMusicService {
       return ScanResult(processed: processedAlbums, added: 0);
     }
 
-    final existingIds = await _songDao.fetchIdsBySource(source.id);
-    final added = songs.where((song) => !existingIds.contains(song.id)).length;
-    await _songDao.deleteBySource(source.id);
-    await _songDao.upsertSongs(songs);
+    final added = await _songDao.replaceSourceSongs(source.id, songs);
 
     onProgress(
       ScanProgress(

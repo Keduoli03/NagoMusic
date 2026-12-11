@@ -5,12 +5,15 @@ import '../db_constants.dart';
 import '../db_helper.dart';
 import '../../../state/song_state.dart';
 import '../../../utils/cache_version_store.dart';
+import '../../../utils/library_sort_keys.dart';
 import '../../source_visibility_repository.dart';
 
 class SongDao {
   static const String cacheVersionScope = 'song_library';
   static const int _maxIdsPerQuery = 500;
   static List<SongEntity>? _cachedAll;
+  static Map<String, SongEntity>? _cachedById;
+  static Map<String, List<SongEntity>>? _cachedByAlbum;
   static Future<List<SongEntity>>? _cachedAllFuture;
 
   /// 曲库整体有没有变过（新增/删除歌曲）——只关心"变没变"，不用管变成了什么。
@@ -22,14 +25,15 @@ class SongDao {
   static final ValueNotifier<int> libraryVersion = ValueNotifier<int>(0);
 
   static void _bumpVersion() {
+    _cachedAll = null;
+    _cachedById = null;
+    _cachedByAlbum = null;
     CacheVersionStore.instance.bump(cacheVersionScope);
     libraryVersion.value++;
   }
 
   /// Makes every library surface reload after a source is enabled or disabled.
   static void notifySourceVisibilityChanged() {
-    _cachedAll = null;
-    _cachedAllFuture = null;
     _bumpVersion();
   }
 
@@ -47,38 +51,63 @@ class SongDao {
     final db = await DbHelper.instance.database;
     final uniqueIds = songs.map((song) => song.id).toSet().toList();
     final added = await db.transaction<int>((txn) async {
-      final existingIds = <String>{};
-      for (
-        var offset = 0;
-        offset < uniqueIds.length;
-        offset += _maxIdsPerQuery
-      ) {
-        final end = (offset + _maxIdsPerQuery).clamp(0, uniqueIds.length);
-        final ids = uniqueIds.sublist(offset, end);
-        final placeholders = List.filled(ids.length, '?').join(',');
-        final rows = await txn.query(
-          DbConstants.tableSongs,
-          columns: ['id'],
-          where: 'id IN ($placeholders)',
-          whereArgs: ids,
+      var existingCount = 0;
+      for (final ids in _idChunks(uniqueIds)) {
+        final rows = await txn.rawQuery(
+          'SELECT COUNT(*) FROM ${DbConstants.tableSongs} WHERE ${_idIn(ids)}',
+          ids,
         );
-        existingIds.addAll(rows.map((row) => row['id']).whereType<String>());
+        existingCount += Sqflite.firstIntValue(rows) ?? 0;
       }
 
       final batch = txn.batch();
-      for (final song in songs) {
-        batch.insert(
-          DbConstants.tableSongs,
-          song.toMap(),
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
-      }
+      _addSongWrites(batch, songs);
       await batch.commit(noResult: true);
-      return uniqueIds.length - existingIds.length;
+      return uniqueIds.length - existingCount;
     });
-    _cachedAll = null;
     _bumpVersion();
     return added;
+  }
+
+  /// Saves metadata without querying how many of the tracks are new.
+  Future<void> saveSongs(List<SongEntity> songs) async {
+    if (songs.isEmpty) return;
+    final db = await DbHelper.instance.database;
+    final batch = db.batch();
+    _addSongWrites(batch, songs);
+    await batch.commit(noResult: true);
+    _bumpVersion();
+  }
+
+  Future<int> replaceSourceSongs(
+    String sourceId,
+    List<SongEntity> songs,
+  ) async {
+    final db = await DbHelper.instance.database;
+    final added = await db.transaction((txn) async {
+      final existing = await _fetchIdsBySource(txn, sourceId);
+      final batch = txn.batch();
+      batch.delete(
+        DbConstants.tableSongs,
+        where: 'sourceId = ?',
+        whereArgs: [sourceId],
+      );
+      _addSongWrites(batch, songs);
+      await batch.commit(noResult: true);
+      return songs.where((song) => !existing.contains(song.id)).length;
+    });
+    _bumpVersion();
+    return added;
+  }
+
+  static void _addSongWrites(Batch batch, List<SongEntity> songs) {
+    for (final song in songs) {
+      batch.insert(
+        DbConstants.tableSongs,
+        song.toMap(),
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
   }
 
   Future<int> countBySource(String sourceId) async {
@@ -87,48 +116,27 @@ class SongDao {
       'SELECT COUNT(*) as total FROM ${DbConstants.tableSongs} WHERE sourceId = ?',
       [sourceId],
     );
-    if (result.isEmpty) return 0;
-    final value = result.first['total'];
-    if (value is int) return value;
-    return int.tryParse(value?.toString() ?? '') ?? 0;
+    return Sqflite.firstIntValue(result) ?? 0;
   }
 
-  Future<int> countAll() async {
+  Future<Map<String, int>> countBySources(Iterable<String> sourceIds) async {
+    final ids = sourceIds.toSet().toList();
+    if (ids.isEmpty) return {};
     final db = await DbHelper.instance.database;
-    final disabled = await _disabledSourceIds();
-    final where = _enabledSourcesWhere(disabled);
-    final result = await db.rawQuery(
-      'SELECT COUNT(*) as total FROM ${DbConstants.tableSongs}'
-      '${where.isEmpty ? '' : ' WHERE $where'}',
-      disabled.toList(),
-    );
-    if (result.isEmpty) return 0;
-    final value = result.first['total'];
-    if (value is int) return value;
-    return int.tryParse(value?.toString() ?? '') ?? 0;
-  }
-
-  Future<int> countLocal() async {
-    if (!await SourceVisibilityRepository.instance.isEnabled('local')) {
-      return 0;
+    final counts = <String, int>{};
+    for (final chunk in _idChunks(ids)) {
+      final placeholders = List.filled(chunk.length, '(?)').join(',');
+      final rows = await db.rawQuery(
+        'WITH requested(id) AS (VALUES $placeholders) '
+        'SELECT id, (SELECT COUNT(*) FROM ${DbConstants.tableSongs} '
+        'WHERE sourceId = requested.id) AS total FROM requested',
+        chunk,
+      );
+      for (final row in rows) {
+        counts[row['id'] as String] = row['total'] as int;
+      }
     }
-    return countBySource('local');
-  }
-
-  Future<int> countRemote() async {
-    final db = await DbHelper.instance.database;
-    final disabled = await _disabledSourceIds();
-    final enabledWhere = _enabledSourcesWhere(disabled);
-    final result = await db.rawQuery(
-      'SELECT COUNT(*) as total FROM ${DbConstants.tableSongs} '
-      'WHERE sourceId != ?'
-      '${enabledWhere.isEmpty ? '' : ' AND $enabledWhere'}',
-      ['local', ...disabled],
-    );
-    if (result.isEmpty) return 0;
-    final value = result.first['total'];
-    if (value is int) return value;
-    return int.tryParse(value?.toString() ?? '') ?? 0;
+    return counts;
   }
 
   Future<List<SongEntity>> fetchAll({String? sourceId}) async {
@@ -136,61 +144,100 @@ class SongDao {
     final disabled = sourceId == null
         ? await _disabledSourceIds()
         : const <String>{};
+    final filterInDart = disabled.length > 999;
     final where = sourceId == null
-        ? _enabledSourcesWhere(disabled)
+        ? (filterInDart ? '' : _enabledSourcesWhere(disabled))
         : 'sourceId = ?';
     final rows = await db.query(
       DbConstants.tableSongs,
       where: where.isEmpty ? null : where,
-      whereArgs: sourceId == null ? disabled.toList() : [sourceId],
+      whereArgs: sourceId != null
+          ? [sourceId]
+          : (filterInDart ? null : disabled.toList()),
       orderBy: 'title COLLATE NOCASE',
     );
-    return rows.map(SongEntity.fromMap).toList();
+    return [
+      for (final row in rows)
+        if (!filterInDart || !disabled.contains(row['sourceId']))
+          SongEntity.fromMap(row),
+    ];
+  }
+
+  Future<Map<String, SongEntity>> fetchTaggedSongsBySource(
+    String sourceId,
+  ) async {
+    final db = await DbHelper.instance.database;
+    final rows = await db.query(
+      DbConstants.tableSongs,
+      where: 'sourceId = ? AND tagsParsed = 1',
+      whereArgs: [sourceId],
+    );
+    return {
+      for (final row in rows) row['id'].toString(): SongEntity.fromMap(row),
+    };
   }
 
   Future<List<SongEntity>> fetchAllCached() async {
     final cached = _cachedAll;
     if (cached != null) return cached;
-    final inflight = _cachedAllFuture;
-    if (inflight != null) return inflight;
-    final versionAtStart = libraryVersion.value;
-    final future = fetchAll();
-    _cachedAllFuture = future;
-    final list = await future;
-    if (versionAtStart != libraryVersion.value) {
-      if (identical(_cachedAllFuture, future)) {
-        _cachedAllFuture = null;
-      }
-      return fetchAllCached();
+    return _cachedAllFuture ??= _loadAll();
+  }
+
+  Future<List<SongEntity>> fetchAlbumSongs(String albumName) async {
+    final songs = await fetchAllCached();
+    // A mutation may invalidate the snapshot while this caller awaits it.
+    if (!identical(songs, _cachedAll)) return fetchAlbumSongs(albumName);
+    final name = albumName.trim();
+    if (name.isEmpty) {
+      return songs.where((song) => (song.album?.trim() ?? '').isEmpty).toList();
     }
-    _cachedAll = list;
-    if (identical(_cachedAllFuture, future)) {
+    final albums = _cachedByAlbum ??= _indexAlbums(songs);
+    return albums[name] ?? const [];
+  }
+
+  static Map<String, List<SongEntity>> _indexAlbums(List<SongEntity> songs) {
+    final albums = <String, List<SongEntity>>{};
+    for (final song in songs) {
+      albums.putIfAbsent(libraryAlbumName(song.album), () => []).add(song);
+    }
+    return albums.map(
+      (name, tracks) => MapEntry(name, List<SongEntity>.unmodifiable(tracks)),
+    );
+  }
+
+  Future<List<SongEntity>> _loadAll() async {
+    try {
+      int version;
+      List<SongEntity> songs;
+      do {
+        version = libraryVersion.value;
+        songs = await fetchAll();
+      } while (version != libraryVersion.value);
+      return _cachedAll = songs;
+    } finally {
       _cachedAllFuture = null;
     }
-    return list;
   }
 
   Future<List<SongEntity>> fetchByIds(List<String> ids) async {
     if (ids.isEmpty) return const [];
+    final cached = _cachedAll;
+    if (cached != null) {
+      final byId = _cachedById ??= {for (final song in cached) song.id: song};
+      return ids.map((id) => byId[id]).whereType<SongEntity>().toList();
+    }
+
     final db = await DbHelper.instance.database;
     final disabled = await _disabledSourceIds();
-    final enabledWhere = _enabledSourcesWhere(disabled);
     final map = <String, SongEntity>{};
-    // 按 _maxIdsPerQuery 切批，理由和 upsertSongs 一样：Android 自带的 SQLite
-    // 默认 SQLITE_MAX_VARIABLE_NUMBER 是 999，一条 `IN (?,?,…)` 塞满整份
-    // playlist.songIds（大歌单轻松上千）会直接抛异常，不是慢，是打不开页面。
-    for (var offset = 0; offset < ids.length; offset += _maxIdsPerQuery) {
-      final end = (offset + _maxIdsPerQuery).clamp(0, ids.length);
-      final chunk = ids.sublist(offset, end);
-      final placeholders = List.filled(chunk.length, '?').join(',');
+    for (final chunk in _idChunks(ids.toSet().toList())) {
       final rows = await db.query(
         DbConstants.tableSongs,
-        where:
-            'id IN ($placeholders)'
-            '${enabledWhere.isEmpty ? '' : ' AND $enabledWhere'}',
-        whereArgs: [...chunk, ...disabled],
+        where: _idIn(chunk),
+        whereArgs: chunk,
       );
       for (final row in rows) {
+        if (disabled.contains(row['sourceId'])) continue;
         final song = SongEntity.fromMap(row);
         map[song.id] = song;
       }
@@ -198,8 +245,13 @@ class SongDao {
     return ids.map((id) => map[id]).whereType<SongEntity>().toList();
   }
 
-  Future<Set<String>> fetchIdsBySource(String sourceId) async {
-    final db = await DbHelper.instance.database;
+  Future<Set<String>> fetchIdsBySource(String sourceId) async =>
+      _fetchIdsBySource(await DbHelper.instance.database, sourceId);
+
+  static Future<Set<String>> _fetchIdsBySource(
+    DatabaseExecutor db,
+    String sourceId,
+  ) async {
     final rows = await db.query(
       DbConstants.tableSongs,
       columns: ['id'],
@@ -212,23 +264,35 @@ class SongDao {
   Future<int> deleteByIds(List<String> ids) async {
     if (ids.isEmpty) return 0;
     final db = await DbHelper.instance.database;
-    var result = 0;
-    // 同 fetchByIds：不切批的话，一次删掉一个大歌单/整个音源会撞上 SQLite 的
-    // 变量数上限。
-    for (var offset = 0; offset < ids.length; offset += _maxIdsPerQuery) {
-      final end = (offset + _maxIdsPerQuery).clamp(0, ids.length);
-      final chunk = ids.sublist(offset, end);
-      final placeholders = List.filled(chunk.length, '?').join(',');
-      result += await db.delete(
+    final batch = db.batch();
+    for (final chunk in _idChunks(ids.toSet().toList())) {
+      batch.delete(
         DbConstants.tableSongs,
-        where: 'id IN ($placeholders)',
+        where: _idIn(chunk),
         whereArgs: chunk,
       );
     }
-    _cachedAll = null;
+    final counts = await batch.commit();
+    final result = counts.whereType<int>().fold(
+      0,
+      (total, count) => total + count,
+    );
     _bumpVersion();
     return result;
   }
+
+  // Keep ID queries below SQLite's legacy variable limit.
+  static Iterable<List<String>> _idChunks(
+    List<String> ids, {
+    int size = _maxIdsPerQuery,
+  }) sync* {
+    for (var start = 0; start < ids.length; start += size) {
+      yield ids.sublist(start, (start + size).clamp(0, ids.length));
+    }
+  }
+
+  static String _idIn(List<String> ids) =>
+      'id IN (${List.filled(ids.length, '?').join(',')})';
 
   Future<int> deleteBySourceAndMaxDuration({
     required String sourceId,
@@ -240,7 +304,6 @@ class SongDao {
       where: 'sourceId = ? AND durationMs IS NOT NULL AND durationMs < ?',
       whereArgs: [sourceId, maxDurationMs],
     );
-    _cachedAll = null;
     _bumpVersion();
     return result;
   }
@@ -252,7 +315,6 @@ class SongDao {
       where: 'sourceId = ?',
       whereArgs: [sourceId],
     );
-    _cachedAll = null;
     _bumpVersion();
     return result;
   }

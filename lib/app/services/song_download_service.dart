@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -9,6 +8,7 @@ import 'package:permission_handler/permission_handler.dart';
 
 import '../state/settings_state.dart';
 import '../state/song_state.dart';
+import '../utils/song_request_headers.dart';
 import 'log/log.dart';
 
 class SongDownloadResult {
@@ -199,21 +199,13 @@ class SongDownloadService {
     );
   }
 
-  Map<String, String>? _headersFromSong(SongEntity song) {
-    final raw = (song.headersJson ?? '').trim();
-    if (raw.isEmpty) return null;
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is Map) {
-        return decoded.map(
-          (key, value) => MapEntry(key.toString(), value.toString()),
-        );
-      }
-    } catch (e, s) {
-      AppLog.instance.w(_logTag, '解析歌曲自定义请求头失败', e, s);
-    }
-    return null;
-  }
+  Map<String, String>? _headersFromSong(SongEntity song) =>
+      decodeSongRequestHeaders(
+        song.headersJson,
+        onError: (e, s) {
+          AppLog.instance.w(_logTag, '解析歌曲自定义请求头失败', e, s);
+        },
+      );
 
   String _buildFileName(SongEntity song, String sourcePath) {
     final artist = _sanitizeName(song.artist.trim());

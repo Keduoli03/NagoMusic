@@ -64,6 +64,7 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   void _runSearch() {
+    final token = ++_searchToken;
     final q = _query.trim().toLowerCase();
     if (q.isEmpty) {
       setState(() {
@@ -73,7 +74,7 @@ class _SearchPageState extends State<SearchPage> {
       return;
     }
     if (_category == SearchCategory.lyric || _category == SearchCategory.all) {
-      _searchWithLyrics(q);
+      _searchWithLyrics(q, token);
     } else {
       final list = _filterSimple(q);
       setState(() {
@@ -106,8 +107,7 @@ class _SearchPageState extends State<SearchPage> {
     }).toList();
   }
 
-  Future<void> _searchWithLyrics(String q) async {
-    final token = ++_searchToken;
+  Future<void> _searchWithLyrics(String q, int token) async {
     setState(() {
       _searchingLyrics = true;
     });
@@ -115,21 +115,14 @@ class _SearchPageState extends State<SearchPage> {
         ? _filterSimple(q)
         : <SongEntity>[];
     final baseIds = base.map((e) => e.id).toSet();
-    final lyricMatches = <SongEntity>[];
-    for (final song in _allSongs) {
-      if (token != _searchToken) return;
-      if (baseIds.contains(song.id)) continue;
-      final lrc = await _lyricsRepo.loadCachedLrc(song.id);
-      if (lrc == null || lrc.isEmpty) continue;
-      if (lrc.toLowerCase().contains(q)) {
-        lyricMatches.add(song);
-      }
-    }
+    final lyricMatches = await _lyricsRepo.searchCachedLrc(
+      _allSongs.where((song) => !baseIds.contains(song.id)),
+      q,
+      isCancelled: () => !mounted || token != _searchToken,
+    );
     if (!mounted || token != _searchToken) return;
     setState(() {
-      _results = _category == SearchCategory.all
-          ? [...base, ...lyricMatches]
-          : lyricMatches;
+      _results = [...base, ...lyricMatches];
       _searchingLyrics = false;
     });
   }

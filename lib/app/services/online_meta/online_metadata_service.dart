@@ -250,7 +250,7 @@ class OnlineMetadataService {
     );
 
     if (infoApplied || coverApplied) {
-      await _songDao.upsertSongs([updated]);
+      await _songDao.saveSongs([updated]);
     }
 
     AppLog.instance.i(

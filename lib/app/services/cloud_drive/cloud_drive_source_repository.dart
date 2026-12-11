@@ -104,12 +104,4 @@ class CloudDriveSourceRepository
 
   String newIdFor(CloudDriveProvider provider) =>
       '${provider.sourceIdPrefix}-${DateTime.now().millisecondsSinceEpoch}';
-
-  Future<CloudDriveSource?> findById(String id) async {
-    final sources = await loadSources();
-    for (final source in sources) {
-      if (source.id == id) return source;
-    }
-    return null;
-  }
 }

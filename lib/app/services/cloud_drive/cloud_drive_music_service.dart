@@ -133,8 +133,7 @@ class CloudDriveMusicService {
     required bool Function() isCancelled,
     required void Function(ScanProgress progress) onProgress,
   }) async {
-    final existing = await _songDao.fetchAll(sourceId: source.id);
-    final existingById = {for (final song in existing) song.id: song};
+    final existingById = await _songDao.fetchTaggedSongsBySource(source.id);
     final songs = <SongEntity>[];
     var processedFiles = 0;
     final queue = <_CloudDirectory>[
@@ -196,10 +195,7 @@ class CloudDriveMusicService {
     if (isCancelled()) {
       return ScanResult(processed: processedFiles, added: 0);
     }
-    final existingIds = existingById.keys.toSet();
-    final added = songs.where((song) => !existingIds.contains(song.id)).length;
-    await _songDao.deleteBySource(source.id);
-    await _songDao.upsertSongs(songs);
+    final added = await _songDao.replaceSourceSongs(source.id, songs);
     onProgress(
       ScanProgress(
         processed: processedFiles,

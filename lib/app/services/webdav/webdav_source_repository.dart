@@ -37,16 +37,10 @@ class WebDavSource {
   /// hand-typed schemeless address (`nas.lan/dav`) still yields a URL Dio can
   /// open, and it makes these strings safe to use as map keys — the connection
   /// test results are keyed by exactly these values.
-  List<String> get allEndpoints {
-    final seen = <String>{};
-    final result = <String>[];
-    for (final raw in [endpoint, ...altEndpoints]) {
-      final t = normalizeWebDavEndpoint(raw);
-      if (t.isEmpty) continue;
-      if (seen.add(t)) result.add(t);
-    }
-    return result;
-  }
+  List<String> get allEndpoints => {
+    normalizeWebDavEndpoint(endpoint),
+    ...altEndpoints.map(normalizeWebDavEndpoint),
+  }.where((address) => address.isNotEmpty).toList();
 
   WebDavSource copyWith({
     String? id,

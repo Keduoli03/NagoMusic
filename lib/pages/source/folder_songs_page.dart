@@ -295,9 +295,15 @@ class _FolderSongsPageState extends State<FolderSongsPage>
                   controller: _scrollController,
                   itemCount: songs.length,
                   itemExtent: _itemExtent,
-                  bottomInset:
-                      MediaQuery.of(context).padding.bottom +
-                      (multiSelect.value ? 160 : 80),
+                  // 多选态把底栏和迷你播放器都撤掉了，换成一条选择操作栏 ——
+                  // 那时留白按操作栏算，其余情况一律交给 helper，别手算：
+                  // 玻璃底栏和标准底栏高度不同，手算必漏其中一种。
+                  bottomInset: AppPageScaffold.scrollableBottomPadding(
+                    context,
+                    hasBottomNav: !multiSelect.value,
+                    showMiniPlayer: !multiSelect.value,
+                    minPadding: multiSelect.value ? 160 : 24,
+                  ),
                   itemBuilder: (context, index) {
                     final song = songs[index];
                     final isPlaying = song.id == currentId;

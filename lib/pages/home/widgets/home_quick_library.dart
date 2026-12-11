@@ -1,34 +1,45 @@
 import 'package:flutter/material.dart';
-import 'package:nagomusic/app/theme/app_icons.dart';
 
 import '../../../app/services/haptic_service.dart';
-import '../../../app/theme/app_colors.dart';
-import '../../../app/theme/app_radii.dart';
+import '../../../app/theme/tokens.dart';
 import '../home_models.dart';
 
 class HomeQuickLibrary extends StatelessWidget {
-  final VoidCallback onArtists;
+  final int favoriteCount;
+  final int playlistCount;
+  final VoidCallback onFavorites;
+  final VoidCallback onPlaylists;
   final VoidCallback onAlbums;
-  final VoidCallback onFolders;
+  final VoidCallback onArtists;
 
   const HomeQuickLibrary({
     super.key,
-    required this.onArtists,
+    required this.favoriteCount,
+    required this.playlistCount,
+    required this.onFavorites,
+    required this.onPlaylists,
     required this.onAlbums,
-    required this.onFolders,
+    required this.onArtists,
   });
 
   @override
   Widget build(BuildContext context) {
+    final c = AppColors.of(context);
     final scheme = Theme.of(context).colorScheme;
-    // 三个瓦片各带一个强调色，但颜色只落在图标底上 —— 瓦片本身是和卡片同族的
-    // 白底方角，不再是三块撞色渐变。
-    final buttons = <QuickLibraryData>[
+    final items = <QuickLibraryData>[
       QuickLibraryData(
-        label: '艺术家',
-        icon: AppIcons.person,
+        label: '我喜欢',
+        subtitle: favoriteCount > 0 ? '$favoriteCount 首' : null,
+        icon: AppIconsFilled.heart,
+        accent: kLike,
+        onTap: onFavorites,
+      ),
+      QuickLibraryData(
+        label: '歌单',
+        subtitle: playlistCount > 0 ? '$playlistCount 个' : null,
+        icon: AppIcons.queue,
         accent: scheme.primary,
-        onTap: onArtists,
+        onTap: onPlaylists,
       ),
       QuickLibraryData(
         label: '专辑',
@@ -37,18 +48,33 @@ class HomeQuickLibrary extends StatelessWidget {
         onTap: onAlbums,
       ),
       QuickLibraryData(
-        label: '文件夹',
-        icon: AppIcons.folder,
+        label: '艺术家',
+        icon: AppIcons.users,
         accent: scheme.secondary,
-        onTap: onFolders,
+        onTap: onArtists,
       ),
     ];
-    return Row(
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        for (var i = 0; i < buttons.length; i++) ...[
-          if (i > 0) const SizedBox(width: 10),
-          Expanded(child: QuickLibraryButton(data: buttons[i])),
-        ],
+        Text('我的资料库', style: AppTypography.section.strong.on(c.text)),
+        AppSpacing.gapMd,
+        Row(
+          children: [
+            Expanded(child: QuickLibraryButton(data: items[0])),
+            AppSpacing.wGapSm,
+            Expanded(child: QuickLibraryButton(data: items[1])),
+          ],
+        ),
+        AppSpacing.gapSm,
+        Row(
+          children: [
+            Expanded(child: QuickLibraryButton(data: items[2])),
+            AppSpacing.wGapSm,
+            Expanded(child: QuickLibraryButton(data: items[3])),
+          ],
+        ),
       ],
     );
   }
@@ -62,12 +88,11 @@ class QuickLibraryButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = AppColors.of(context);
-    final radius = BorderRadius.circular(AppRadii.card);
 
     return Material(
       color: Colors.transparent,
       child: InkWell(
-        borderRadius: radius,
+        borderRadius: AppRadii.rCard,
         onTap: () {
           Haptics.tap();
           data.onTap();
@@ -75,38 +100,46 @@ class QuickLibraryButton extends StatelessWidget {
         child: Ink(
           decoration: BoxDecoration(
             color: c.surface,
-            borderRadius: radius,
+            borderRadius: AppRadii.rCard,
             border: Border.all(color: c.line, width: 0.5),
           ),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+            padding: AppSpacing.cardTight,
             child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Container(
-                  width: 28,
-                  height: 28,
+                  width: 34,
+                  height: 34,
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
                     color: data.accent.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(AppRadii.chip),
+                    borderRadius: AppRadii.rChip,
                   ),
-                  child: Icon(data.icon, size: 17, color: data.accent),
+                  child: Icon(data.icon, size: 18, color: data.accent),
                 ),
-                const SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    data.label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: c.text,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: 0.1,
-                    ),
+                AppSpacing.wGapSm,
+                Expanded(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        data.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTypography.body.strong.on(c.text),
+                      ),
+                      if (data.subtitle != null)
+                        Text(
+                          data.subtitle!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTypography.micro.on(c.muted),
+                        ),
+                    ],
                   ),
                 ),
+                Icon(AppIcons.chevronRight, size: 15, color: c.muted),
               ],
             ),
           ),

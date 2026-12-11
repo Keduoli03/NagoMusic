@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../state/player_state.dart';
@@ -29,6 +30,7 @@ class PlaybackStatePersistence {
 
   static const Duration _playingPersistInterval = Duration(seconds: 1);
   static const Duration _idlePersistDelay = Duration(milliseconds: 200);
+  static const int _backgroundDecodeThreshold = 256 * 1024;
 
   /// 正在恢复会话（恢复期间不落盘，避免把中间态写进去）。
   final bool Function() isRestoring;
@@ -45,6 +47,9 @@ class PlaybackStatePersistence {
 
   Timer? _persistTimer;
   Future<void>? _pendingWrite;
+  List<SongEntity> _encodedQueue = const [];
+  String _encodedQueueJson = '';
+  String? _writtenQueueJson;
   DateTime _lastPersistTime = DateTime.fromMillisecondsSinceEpoch(0);
 
   PlaybackStatePersistence({
@@ -113,14 +118,23 @@ class PlaybackStatePersistence {
     }
     // Capture one session before any await: switching tracks during a write
     // must not pair the old position with the new song ID.
-    final serialized = jsonEncode(list.map((e) => e.toMap()).toList());
+    if (!listEquals(_encodedQueue, list)) {
+      _encodedQueueJson = jsonEncode(list.map((song) => song.toMap()).toList());
+      _encodedQueue = List.of(list, growable: false);
+    }
+    final serialized = _encodedQueueJson;
     final positionMs = positionForPersistence().inMilliseconds;
     final modeName = mode().name;
     final wasPlaying = isPlaying();
     final songId = currentSongId();
     await _serializeWrite(() async {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(prefsQueueKey, serialized);
+      if (_writtenQueueJson != serialized ||
+          prefs.getString(prefsQueueKey) != serialized) {
+        _writtenQueueJson = await prefs.setString(prefsQueueKey, serialized)
+            ? serialized
+            : null;
+      }
       await prefs.setInt(prefsIndexKey, index);
       await prefs.setInt(prefsPositionKey, positionMs);
       await prefs.setString(prefsModeKey, modeName);
@@ -147,15 +161,20 @@ class PlaybackStatePersistence {
     return next;
   }
 
-  Future<void> clear() => _serializeWrite(() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(prefsQueueKey);
-    await prefs.remove(prefsIndexKey);
-    await prefs.remove(prefsPositionKey);
-    await prefs.remove(prefsModeKey);
-    await prefs.remove(prefsWasPlayingKey);
-    await prefs.remove(prefsSongIdKey);
-  });
+  Future<void> clear() {
+    _encodedQueue = const [];
+    _encodedQueueJson = '';
+    return _serializeWrite(() async {
+      _writtenQueueJson = null;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(prefsQueueKey);
+      await prefs.remove(prefsIndexKey);
+      await prefs.remove(prefsPositionKey);
+      await prefs.remove(prefsModeKey);
+      await prefs.remove(prefsWasPlayingKey);
+      await prefs.remove(prefsSongIdKey);
+    });
+  }
 
   /// 从 prefs 还原出上次的播放会话；没有或损坏返回 null。
   Future<PlaybackRestoreState?> read() async {
@@ -163,36 +182,31 @@ class PlaybackStatePersistence {
     final raw = prefs.getString(prefsQueueKey);
     if (raw == null || raw.trim().isEmpty) return null;
 
-    List<SongEntity> restoredQueue = [];
+    // Read all preference fields before decoding, so a concurrent save
+    // cannot pair the stored queue with a newer track or position.
+    final savedIndex = prefs.getInt(prefsIndexKey) ?? 0;
+    final savedPositionMs = prefs.getInt(prefsPositionKey) ?? 0;
+    final savedSongId = prefs.getString(prefsSongIdKey);
+    final mode =
+        modeFromString(prefs.getString(prefsModeKey)) ?? PlaybackMode.loop;
+    final wasPlaying = prefs.getBool(prefsWasPlayingKey) ?? false;
+    final List<SongEntity> restoredQueue;
     try {
-      final decoded = jsonDecode(raw);
-      if (decoded is List) {
-        restoredQueue = decoded
-            .whereType<Map>()
-            .map((e) => SongEntity.fromMap(e.cast<String, dynamic>()))
-            .where((s) => (s.uri ?? '').trim().isNotEmpty)
-            .toList();
-      }
+      restoredQueue = raw.length >= _backgroundDecodeThreshold
+          ? await compute(_decodeQueue, raw)
+          : _decodeQueue(raw);
     } catch (e, s) {
       AppLog.instance.w(_logTag, '解析上次播放队列 JSON 失败，放弃恢复播放状态', e, s);
       return null;
     }
     if (restoredQueue.isEmpty) return null;
 
-    final savedIndex = prefs.getInt(prefsIndexKey) ?? 0;
-    final savedPositionMs = prefs.getInt(prefsPositionKey) ?? 0;
-    final savedMode = prefs.getString(prefsModeKey);
-    final savedSongId = prefs.getString(prefsSongIdKey);
-    final mode = modeFromString(savedMode) ?? PlaybackMode.loop;
-    var actualIndex = savedIndex;
-    if (savedSongId != null && savedSongId.isNotEmpty) {
-      final idx = restoredQueue.indexWhere((s) => s.id == savedSongId);
-      if (idx >= 0) actualIndex = idx;
-    }
-    if (actualIndex < 0) actualIndex = 0;
-    if (actualIndex >= restoredQueue.length) {
-      actualIndex = restoredQueue.length - 1;
-    }
+    final matchingIndex = savedSongId == null || savedSongId.isEmpty
+        ? -1
+        : restoredQueue.indexWhere((song) => song.id == savedSongId);
+    final actualIndex = matchingIndex >= 0
+        ? matchingIndex
+        : savedIndex.clamp(0, restoredQueue.length - 1);
     final songId = restoredQueue[actualIndex].id;
     return PlaybackRestoreState(
       queue: restoredQueue,
@@ -202,8 +216,18 @@ class PlaybackStatePersistence {
         milliseconds: savedPositionMs < 0 ? 0 : savedPositionMs,
       ),
       mode: mode,
-      wasPlaying: prefs.getBool(prefsWasPlayingKey) ?? false,
+      wasPlaying: wasPlaying,
     );
+  }
+
+  static List<SongEntity> _decodeQueue(String raw) {
+    final decoded = jsonDecode(raw);
+    if (decoded is! List) return [];
+    return decoded
+        .whereType<Map>()
+        .map((row) => SongEntity.fromMap(row.cast<String, dynamic>()))
+        .where((song) => (song.uri ?? '').trim().isNotEmpty)
+        .toList();
   }
 
   PlaybackMode? modeFromString(String? value) {

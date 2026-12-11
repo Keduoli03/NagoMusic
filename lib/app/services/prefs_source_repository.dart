@@ -25,14 +25,24 @@ abstract class PrefsSourceRepository<T> {
 
   String idOf(T source);
 
-  /// 上一次 [loadSources] 的结果；写操作（[saveSources] / [upsert] /
-  /// [removeById]）会让它失效。
-  ///
-  /// 播放队列建源（`PlaybackSourceResolver.resolveWebdavRawUri`）每首歌都要问
-  /// 一次"这个 sourceId 对应哪个 WebDavSource"，恢复/切歌时一次就是几千次调用。
-  /// 没有这层缓存的话，每次都要重新 `jsonDecode` 一遍整份音源列表——音源数量本身
-  /// 不多，但乘上几千首歌，解码开销直接摊到了"点一下要等多久"上。
   List<T>? _cache;
+  Map<String, T>? _byId;
+
+  Future<T?> findById(String id) async {
+    if (_byId == null) {
+      final loaded = _cache ?? await loadSources();
+      _byId ??= _indexSources(_cache ?? loaded);
+    }
+    return _byId![id];
+  }
+
+  Map<String, T> _indexSources(List<T> sources) {
+    final index = <String, T>{};
+    for (final source in sources) {
+      index.putIfAbsent(idOf(source), () => source);
+    }
+    return index;
+  }
 
   Future<List<T>> loadSources() async {
     final cached = _cache;
@@ -53,8 +63,7 @@ abstract class PrefsSourceRepository<T> {
             .where((e) => idOf(e).trim().isNotEmpty)
             .toList();
         if (list.isNotEmpty) {
-          _cache = list;
-          return list;
+          return _cache = List<T>.unmodifiable(list);
         }
       }
     } catch (e, s) {
@@ -68,7 +77,8 @@ abstract class PrefsSourceRepository<T> {
     final prefs = await SharedPreferences.getInstance();
     final data = jsonEncode(sources.map(toJson).toList());
     await prefs.setString(prefsKey, data);
-    _cache = List<T>.from(sources);
+    _cache = List<T>.unmodifiable(sources);
+    _byId = null;
   }
 
   Future<void> upsert(T source) async {
@@ -101,5 +111,6 @@ abstract class PrefsSourceRepository<T> {
   /// `PrefGroup.resetForTest()`。
   void resetCacheForTest() {
     _cache = null;
+    _byId = null;
   }
 }
