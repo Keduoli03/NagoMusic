@@ -1,15 +1,12 @@
+import '../../../app/theme/app_icon_size.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_miuix/miuix.dart';
 
 import '../../../app/theme/app_colors.dart';
+import '../../../app/theme/app_icons.dart';
 
-/// 全 App 统一顶栏。样式对齐 flutter_template_local 的 `RefinedAppBar`：
-/// **标题 17/w600 左对齐、不给副标题、返回键用尖角 `‹`**。
-///
-/// 与模板的一处关键差异：模板的顶栏是不透明的 `surface` 底 + 一条 hairline；
-/// 这里默认**透明**，因为 NagoMusic 的页面普遍用 `extendBodyBehindAppBar` 让
-/// 自定义背景图 / 播放页流光透到顶栏后面去。需要实底顶栏的页面自己传
-/// [backgroundColor]，需要分隔线的传 `showDivider: true`。
+/// 全 App 统一顶栏（Miuix 风格返回键 + 透明/实底自适应）。
 class AppTopBar extends StatelessWidget implements PreferredSizeWidget {
   final String? title;
   final Widget? titleWidget;
@@ -52,7 +49,6 @@ class AppTopBar extends StatelessWidget implements PreferredSizeWidget {
   Size get preferredSize => Size.fromHeight(
     (height ?? _defaultHeight) +
         (bottom?.preferredSize.height ?? 0) +
-        // hairline 必须算进来，否则子页面顶栏底部会 overflow 0.5px 触发黄条。
         (showDivider ? 0.5 : 0),
   );
 
@@ -66,6 +62,27 @@ class AppTopBar extends StatelessWidget implements PreferredSizeWidget {
       statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
       statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
     );
+
+    final canPop = ModalRoute.of(context)?.impliesAppBarDismissal ?? false;
+    final effectiveLeading =
+        leading ??
+        (showBackButton && canPop
+            ? Center(
+                child: Tooltip(
+                  message: MaterialLocalizations.of(context).backButtonTooltip,
+                  child: MiuixIconButton(
+                    onPressed: () => Navigator.of(context).maybePop(),
+                    minWidth: AppIconSize.tapTarget,
+                    minHeight: AppIconSize.tapTarget,
+                    child: Icon(
+                      AppIcons.chevronLeft,
+                      size: AppIconSize.navigation,
+                      color: fg,
+                    ),
+                  ),
+                ),
+              )
+            : null);
 
     final PreferredSizeWidget? bottomBar;
     if (!showDivider) {
@@ -104,13 +121,14 @@ class AppTopBar extends StatelessWidget implements PreferredSizeWidget {
                   ),
                 )
               : null),
-      leading: leading,
+      leading: effectiveLeading,
       leadingWidth: leadingWidth,
       actions: actions,
       centerTitle: centerTitle ?? false,
       titleSpacing:
-          titleSpacing ?? (leading == null && !showBackButton ? 20 : null),
-      automaticallyImplyLeading: showBackButton,
+          titleSpacing ??
+          (effectiveLeading == null && !showBackButton ? 20 : null),
+      automaticallyImplyLeading: false,
       backgroundColor: backgroundColor ?? Colors.transparent,
       foregroundColor: fg,
       elevation: elevation,

@@ -1,3 +1,4 @@
+import '../../app/theme/app_icon_size.dart';
 import 'package:flutter/material.dart';
 
 import '../../app/theme/app_colors.dart';
@@ -134,7 +135,11 @@ class AppFormValueRow extends StatelessWidget {
                     ),
                   ),
                 ),
-                Icon(AppIcons.chevronRight, size: 18, color: c.muted),
+                Icon(
+                  AppIcons.chevronRight,
+                  size: AppIconSize.auxiliary,
+                  color: c.muted,
+                ),
               ],
             ),
           ),

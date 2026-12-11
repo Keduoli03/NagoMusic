@@ -56,63 +56,88 @@ class NavidromeMusicService {
       'index',
     ).expand((index) => _readList(index, 'artist')).toList();
 
-    for (final artist in artists) {
-      if (isCancelled()) break;
-      final artistId = _readString(artist, 'id');
-      if (artistId.isEmpty) continue;
+    const artistBatchSize = 4;
+    const albumBatchSize = 4;
+    final allAlbums = <Map<String, dynamic>>[];
 
-      final artistData = await _request(
-        source,
-        'getArtist',
-        query: {'id': artistId},
+    final validArtistIds = artists
+        .map((artist) => _readString(artist, 'id'))
+        .where((id) => id.isNotEmpty)
+        .toList(growable: false);
+
+    for (
+      var i = 0;
+      i < validArtistIds.length && !isCancelled();
+      i += artistBatchSize
+    ) {
+      final batch = validArtistIds.sublist(
+        i,
+        (i + artistBatchSize).clamp(0, validArtistIds.length),
       );
-      final albums = _readList(artistData['artist'], 'album');
-      totalAlbums += albums.length;
-
-      for (final album in albums) {
-        if (isCancelled()) break;
-        final albumId = _readString(album, 'id');
-        if (albumId.isEmpty) continue;
-
-        final albumData = await _request(
-          source,
-          'getAlbum',
-          query: {'id': albumId},
-        );
-        final albumInfo = _asMap(albumData['album']);
-        final albumSongs = _readList(albumInfo, 'song');
-
-        // Cache the album cover once via Subsonic getCoverArt and share it with
-        // every track in the album, so the song list shows covers without having
-        // to play each track. Album-level keeps it to one fetch per album.
-        final coverArtId = _firstNonEmpty([
-          _readString(albumInfo, 'coverArt'),
-          _readString(album, 'coverArt'),
-          albumId,
-        ]);
-        String? coverPath;
-        if (!isCancelled() && coverArtId.isNotEmpty) {
-          coverPath = await _fetchAndCacheCover(source, coverArtId);
-        }
-
-        for (final rawSong in albumSongs) {
-          final song = _songFromJson(source, albumInfo, rawSong);
-          if (song == null) continue;
-          songs.add(
-            (coverPath != null && coverPath.isNotEmpty)
-                ? song.copyWith(localCoverPath: coverPath)
-                : song,
-          );
-        }
-        processedAlbums += 1;
-        onProgress(
-          ScanProgress(
-            processed: processedAlbums,
-            added: 0,
-            total: totalAlbums,
-          ),
-        );
+      final artistResponses = await Future.wait(
+        batch.map(
+          (artistId) => _request(source, 'getArtist', query: {'id': artistId}),
+        ),
+      );
+      for (final artistData in artistResponses) {
+        allAlbums.addAll(_readList(artistData['artist'], 'album'));
       }
+    }
+
+    totalAlbums = allAlbums.length;
+    for (
+      var i = 0;
+      i < allAlbums.length && !isCancelled();
+      i += albumBatchSize
+    ) {
+      final batch = allAlbums.sublist(
+        i,
+        (i + albumBatchSize).clamp(0, allAlbums.length),
+      );
+      final batchSongs = await Future.wait(
+        batch.map((album) async {
+          if (isCancelled()) return const <SongEntity>[];
+          final albumId = _readString(album, 'id');
+          if (albumId.isEmpty) return const <SongEntity>[];
+
+          final albumData = await _request(
+            source,
+            'getAlbum',
+            query: {'id': albumId},
+          );
+          final albumInfo = _asMap(albumData['album']);
+          final albumSongs = _readList(albumInfo, 'song');
+
+          final coverArtId = _firstNonEmpty([
+            _readString(albumInfo, 'coverArt'),
+            _readString(album, 'coverArt'),
+            albumId,
+          ]);
+          String? coverPath;
+          if (!isCancelled() && coverArtId.isNotEmpty) {
+            coverPath = await _fetchAndCacheCover(source, coverArtId);
+          }
+
+          final result = <SongEntity>[];
+          for (final rawSong in albumSongs) {
+            final song = _songFromJson(source, albumInfo, rawSong);
+            if (song == null) continue;
+            result.add(
+              (coverPath != null && coverPath.isNotEmpty)
+                  ? song.copyWith(localCoverPath: coverPath)
+                  : song,
+            );
+          }
+          return result;
+        }),
+      );
+      for (final itemList in batchSongs) {
+        songs.addAll(itemList);
+      }
+      processedAlbums += batch.length;
+      onProgress(
+        ScanProgress(processed: processedAlbums, added: 0, total: totalAlbums),
+      );
     }
 
     if (isCancelled()) {

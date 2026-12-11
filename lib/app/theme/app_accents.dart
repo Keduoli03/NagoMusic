@@ -20,8 +20,15 @@ class AppAccent {
 }
 
 abstract final class AppAccents {
-  /// 顺序和博客 `config.json` 一致，第一档就是博客的默认强调色。
+  /// 默认强调色：「墨白极简」—— 浅色墨黑 / 深色纯白，严格无色偏的灰阶反转。
+  static const AppAccent inkWhite = AppAccent(
+    Color(0xFF141414),
+    Color(0xFFF5F5F5),
+  );
+
+  /// 强调色预设：第一档为「墨白极简」，其余保留原有 17 档彩色配对供自由切换。
   static const List<AppAccent> presets = <AppAccent>[
+    inkWhite, // 墨白极简（默认）
     AppAccent(Color(0xFFF55555), Color(0xFFFCCF31)), // 珊瑚红 / 琥珀黄
     AppAccent(Color(0xFF0396FF), Color(0xFFABDCFF)), // 亮蓝 / 冰蓝
     AppAccent(Color(0xFFFB7287), Color(0xFF99D8CF)), // 樱粉 / 薄荷
@@ -41,11 +48,19 @@ abstract final class AppAccents {
     AppAccent(Color(0xFF6D5D4D), Color(0xFFD6C6B8)), // 咖 / 奶咖
   ];
 
-  /// 没选过主题色时用的一档。
-  static const AppAccent fallback = AppAccent(
-    Color(0xFFF55555),
-    Color(0xFFFCCF31),
-  );
+  /// 没选过主题色时用的一档（墨白极简）。
+  static const AppAccent fallback = inkWhite;
+
+  /// 判断某个颜色是否属于「墨白极简」低饱和灰阶强调色。
+  static bool isMonochrome(Color color) {
+    final argb = color.toARGB32();
+    if (argb == inkWhite.light.toARGB32() || argb == inkWhite.dark.toARGB32()) {
+      return true;
+    }
+    final maxC = [color.r, color.g, color.b].reduce((a, b) => a > b ? a : b);
+    final minC = [color.r, color.g, color.b].reduce((a, b) => a < b ? a : b);
+    return (maxC - minC) < 0.04;
+  }
 
   /// 按存下来的亮色值找回整对。
   ///

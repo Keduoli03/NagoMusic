@@ -1,10 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../app/services/db/dao/song_dao.dart';
 import '../../app/services/lyrics/lyrics_repository.dart';
 import '../../app/services/player_service.dart';
 import '../../app/state/song_state.dart';
-import '../../app/theme/app_surfaces.dart';
 import '../../app/theme/tokens.dart';
 import '../../components/index.dart';
 import '../songs/song_detail_sheet.dart';
@@ -40,6 +41,7 @@ class _SearchPageState extends State<SearchPage> {
   bool _loading = true;
   bool _searchingLyrics = false;
   int _searchToken = 0;
+  Timer? _debounceTimer;
 
   @override
   void initState() {
@@ -49,8 +51,19 @@ class _SearchPageState extends State<SearchPage> {
 
   @override
   void dispose() {
+    _debounceTimer?.cancel();
     _controller.dispose();
     super.dispose();
+  }
+
+  void _scheduleSearch() {
+    _debounceTimer?.cancel();
+    final q = _query.trim();
+    if (q.isEmpty) {
+      _runSearch();
+      return;
+    }
+    _debounceTimer = Timer(const Duration(milliseconds: 200), _runSearch);
   }
 
   Future<void> _loadSongs() async {
@@ -108,21 +121,33 @@ class _SearchPageState extends State<SearchPage> {
 
   Future<void> _searchWithLyrics(String q) async {
     final token = ++_searchToken;
-    setState(() {
-      _searchingLyrics = true;
-    });
     final base = _category == SearchCategory.all
         ? _filterSimple(q)
         : <SongEntity>[];
+    // 先立即展示标题/歌手/专辑匹配结果，再异步补充歌词命中。
+    setState(() {
+      _results = base;
+      _searchingLyrics = true;
+    });
     final baseIds = base.map((e) => e.id).toSet();
+    final candidates = _allSongs
+        .where((song) => !baseIds.contains(song.id))
+        .toList(growable: false);
     final lyricMatches = <SongEntity>[];
-    for (final song in _allSongs) {
-      if (token != _searchToken) return;
-      if (baseIds.contains(song.id)) continue;
-      final lrc = await _lyricsRepo.loadCachedLrc(song.id);
-      if (lrc == null || lrc.isEmpty) continue;
-      if (lrc.toLowerCase().contains(q)) {
-        lyricMatches.add(song);
+    const batchSize = 16;
+    for (var offset = 0; offset < candidates.length; offset += batchSize) {
+      if (!mounted || token != _searchToken) return;
+      final end = (offset + batchSize).clamp(0, candidates.length);
+      final slice = candidates.sublist(offset, end);
+      final lrcs = await Future.wait(
+        slice.map((song) => _lyricsRepo.loadCachedLrc(song.id)),
+      );
+      if (!mounted || token != _searchToken) return;
+      for (var i = 0; i < slice.length; i++) {
+        final lrc = lrcs[i];
+        if (lrc != null && lrc.isNotEmpty && lrc.toLowerCase().contains(q)) {
+          lyricMatches.add(slice[i]);
+        }
       }
     }
     if (!mounted || token != _searchToken) return;
@@ -148,9 +173,10 @@ class _SearchPageState extends State<SearchPage> {
           hintText: '搜索歌曲、歌手、专辑、歌词',
           onChanged: (value) {
             setState(() => _query = value);
-            _runSearch();
+            _scheduleSearch();
           },
           onClear: () {
+            _debounceTimer?.cancel();
             setState(() => _query = '');
             _runSearch();
           },
@@ -175,6 +201,7 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   void _submit() {
+    _debounceTimer?.cancel();
     FocusScope.of(context).unfocus();
     _runSearch();
   }
@@ -194,21 +221,20 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   Widget _buildCategoryBar(BuildContext context) {
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      padding: AppSpacing.page,
-      child: Row(
-        children: [
-          for (final category in SearchCategory.values)
-            _CategoryChip(
-              label: category.label,
-              selected: _category == category,
-              onTap: () {
-                setState(() => _category = category);
-                _runSearch();
-              },
-            ),
-        ],
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.lg,
+        AppSpacing.xs,
+        AppSpacing.lg,
+        AppSpacing.sm,
+      ),
+      child: _SearchCategoryTabs(
+        tabs: SearchCategory.values.map((e) => e.label).toList(growable: false),
+        selectedIndex: SearchCategory.values.indexOf(_category),
+        onSelected: (index) {
+          setState(() => _category = SearchCategory.values[index]);
+          _runSearch();
+        },
       ),
     );
   }
@@ -227,6 +253,7 @@ class _SearchPageState extends State<SearchPage> {
       );
     }
     return ListView.builder(
+      itemExtent: 72,
       padding: AppSpacing.listBottom(
         AppPageScaffold.scrollableBottomPadding(context),
       ),
@@ -270,48 +297,77 @@ class _SearchPageState extends State<SearchPage> {
   }
 }
 
-/// 分类筛选胶囊。
-///
-/// 原来用的是 [ChoiceChip]，它自带的内边距和 48 高触摸目标让这一排比结果列表
-/// 的行还高。这里用裸 InkWell 手搓，高度压到 30。
-class _CategoryChip extends StatelessWidget {
-  const _CategoryChip({
-    required this.label,
-    required this.selected,
-    required this.onTap,
+/// 无外框轨道的轻量滑动指示器分类栏：背景完全透明融入页面，
+/// 只在选中项背后平滑滑动一枚主题色淡底胶囊。
+class _SearchCategoryTabs extends StatelessWidget {
+  const _SearchCategoryTabs({
+    required this.tabs,
+    required this.selectedIndex,
+    required this.onSelected,
   });
 
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
+  final List<String> tabs;
+  final int selectedIndex;
+  final ValueChanged<int> onSelected;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final scheme = Theme.of(context).colorScheme;
     final c = AppColors.of(context);
-    final scheme = theme.colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final count = tabs.length;
 
-    return Padding(
-      padding: const EdgeInsets.only(right: AppSpacing.sm),
-      child: Material(
-        color: selected ? scheme.primary : theme.appPanelColor,
-        borderRadius: AppRadii.rPill,
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: AppRadii.rPill,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: AppSpacing.md,
-              vertical: 6,
-            ),
-            child: Text(
-              label,
-              style: AppTypography.meta
-                  .on(selected ? scheme.onPrimary : c.muted)
-                  .copyWith(fontWeight: FontWeight.w500),
-            ),
-          ),
-        ),
+    return SizedBox(
+      height: 34,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final slotW = constraints.maxWidth / count;
+          final clamped = selectedIndex.clamp(0, count - 1);
+          return Stack(
+            children: [
+              AnimatedPositioned(
+                duration: const Duration(milliseconds: 240),
+                curve: Curves.easeOutCubic,
+                left: clamped * slotW,
+                top: 0,
+                bottom: 0,
+                width: slotW,
+                child: DecoratedBox(
+                  decoration: ShapeDecoration(
+                    shape: const StadiumBorder(),
+                    color: scheme.primary.withValues(
+                      alpha: isDark ? 0.22 : 0.13,
+                    ),
+                  ),
+                ),
+              ),
+              Row(
+                children: [
+                  for (var i = 0; i < count; i++)
+                    Expanded(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => onSelected(i),
+                        child: Center(
+                          child: AnimatedDefaultTextStyle(
+                            duration: const Duration(milliseconds: 200),
+                            curve: Curves.easeOutCubic,
+                            style: AppTypography.body.copyWith(
+                              color: i == clamped ? scheme.primary : c.muted,
+                              fontWeight: i == clamped
+                                  ? FontWeight.w600
+                                  : FontWeight.w500,
+                            ),
+                            child: Text(tabs[i], maxLines: 1),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          );
+        },
       ),
     );
   }

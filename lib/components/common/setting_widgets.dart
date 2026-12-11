@@ -1,3 +1,4 @@
+import '../../app/theme/app_icon_size.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_miuix/miuix.dart';
 
@@ -124,7 +125,7 @@ class AppSettingTile extends StatelessWidget {
           if (leading != null) ...[
             IconTheme.merge(
               data: IconThemeData(
-                size: 20,
+                size: AppIconSize.row,
                 color: destructive ? c.danger : c.muted,
               ),
               child: leading!,
@@ -161,7 +162,7 @@ class AppSettingTile extends StatelessWidget {
           if (trailing != null) ...[
             const SizedBox(width: 8),
             IconTheme.merge(
-              data: IconThemeData(size: 18, color: c.muted),
+              data: IconThemeData(size: AppIconSize.auxiliary, color: c.muted),
               child: trailing!,
             ),
           ],

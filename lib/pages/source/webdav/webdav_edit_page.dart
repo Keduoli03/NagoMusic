@@ -1,3 +1,4 @@
+import '../../../components/common/state_icons.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:nagomusic/app/theme/app_icons.dart';
@@ -741,11 +742,7 @@ class _SmartPasteRow extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 6),
-                Icon(
-                  expanded ? AppIcons.chevronUp : AppIcons.chevronDown,
-                  size: 18,
-                  color: c.text,
-                ),
+                ExpandChevron(expanded, color: c.text),
               ],
             ),
           ),

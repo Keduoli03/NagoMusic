@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_miuix/miuix.dart';
 
-import '../../app/theme/app_icons.dart';
 import '../../app/theme/app_colors.dart';
 
-/// 浅色 / 深色 / 跟随系统 三选一的主题模式选择器。
+/// 浅色 / 深色 / 跟随系统 三选一主题模式选择器（基于 OS4 `MiuixGlassSegmentedTabRow`，
+/// 带平滑滑动指示器动画，轨道融入卡片底色）。
 class ThemeModeSelector extends StatelessWidget {
   final ThemeMode selected;
   final ValueChanged<ThemeMode> onChanged;
@@ -13,6 +14,12 @@ class ThemeModeSelector extends StatelessWidget {
     required this.selected,
     required this.onChanged,
   });
+
+  static const List<ThemeMode> _modes = [
+    ThemeMode.system,
+    ThemeMode.light,
+    ThemeMode.dark,
+  ];
 
   static String labelOf(ThemeMode mode) {
     switch (mode) {
@@ -27,82 +34,23 @@ class ThemeModeSelector extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-      child: Row(
-        children: [
-          _ThemeModeOption(
-            icon: AppIcons.smartphone,
-            mode: ThemeMode.system,
-            selected: selected == ThemeMode.system,
-            onTap: () => onChanged(ThemeMode.system),
-          ),
-          const SizedBox(width: 8),
-          _ThemeModeOption(
-            icon: AppIcons.sun,
-            mode: ThemeMode.light,
-            selected: selected == ThemeMode.light,
-            onTap: () => onChanged(ThemeMode.light),
-          ),
-          const SizedBox(width: 8),
-          _ThemeModeOption(
-            icon: AppIcons.moon,
-            mode: ThemeMode.dark,
-            selected: selected == ThemeMode.dark,
-            onTap: () => onChanged(ThemeMode.dark),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _ThemeModeOption extends StatelessWidget {
-  final IconData icon;
-  final ThemeMode mode;
-  final bool selected;
-  final VoidCallback? onTap;
-
-  const _ThemeModeOption({
-    required this.icon,
-    required this.mode,
-    required this.selected,
-    this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final colors = AppColors.of(context);
-    final borderColor = selected ? scheme.primary : colors.line;
-    final iconColor = selected ? scheme.primary : colors.muted;
-    final textColor = selected ? scheme.primary : colors.text;
-    final background = selected
-        ? scheme.primary.withAlpha(31)
-        : Colors.transparent;
-    return Expanded(
-      child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          decoration: BoxDecoration(
-            color: background,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: borderColor),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, color: iconColor, size: 22),
-              const SizedBox(height: 6),
-              Text(
-                ThemeModeSelector.labelOf(mode),
-                style: TextStyle(fontSize: 12, color: textColor),
-              ),
-            ],
-          ),
-        ),
+    final c = AppColors.of(context);
+    final selectedIndex = _modes.indexOf(selected).clamp(0, _modes.length - 1);
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      child: MiuixGlassSegmentedTabRow(
+        tabs: _modes.map(labelOf).toList(growable: false),
+        selectedIndex: selectedIndex,
+        onSelect: (index) => onChanged(_modes[index]),
+        height: 40,
+        trackColor: c.mediaBg,
+        indicatorColor: scheme.primary.withValues(alpha: 0.14),
+        selectedContentColor: scheme.primary,
+        contentColor: c.muted,
+        showStroke: false,
+        shadow: null,
       ),
     );
   }

@@ -19,14 +19,17 @@ class AppRadii {
   /// 卡片、瓦片、按钮 —— 首页「每日推荐」卡片就是这一档
   static const double card = 8;
 
-  /// 分组卡片、大面板、输入框
-  static const double panel = 14;
+  /// 分组卡片、大面板、输入框（柔和液态玻璃大圆角）
+  static const double panel = 22;
+
+  /// 播放器主封面圆角
+  static const double cover = 22;
 
   /// 弹窗
-  static const double dialog = 20;
+  static const double dialog = 26;
 
   /// 底部面板
-  static const double sheet = 24;
+  static const double sheet = 28;
 
   /// 胶囊（Tab、标签、主 CTA）
   static const double pill = 999;
@@ -42,6 +45,7 @@ class AppRadii {
   static const BorderRadius rBadge = BorderRadius.all(Radius.circular(badge));
   static const BorderRadius rCard = BorderRadius.all(Radius.circular(card));
   static const BorderRadius rPanel = BorderRadius.all(Radius.circular(panel));
+  static const BorderRadius rCover = BorderRadius.all(Radius.circular(cover));
   static const BorderRadius rDialog = BorderRadius.all(Radius.circular(dialog));
   static const BorderRadius rSheet = BorderRadius.all(Radius.circular(sheet));
   static const BorderRadius rPill = BorderRadius.all(Radius.circular(pill));

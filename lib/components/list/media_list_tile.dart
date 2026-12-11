@@ -1,3 +1,4 @@
+import '../../app/theme/app_icon_size.dart';
 import 'package:flutter/material.dart';
 import 'package:nagomusic/app/theme/app_icons.dart';
 
@@ -54,7 +55,7 @@ class MediaListTile extends StatelessWidget {
             children: [
               Icon(
                 selected ? AppIcons.checkCircle : AppIcons.circle,
-                size: 20,
+                size: AppIconSize.row,
                 color: selected
                     ? theme.colorScheme.primary
                     : theme.disabledColor,

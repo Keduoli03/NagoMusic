@@ -76,6 +76,14 @@ class HttpUtils {
             (response.statusCode! >= 300 && response.statusCode! < 400)) {
           final location = response.headers.value(HttpHeaders.locationHeader);
           if (location != null && location.isNotEmpty) {
+            // Release any unread stream on the 3xx response so the socket can
+            // return to the keep-alive pool instead of leaking.
+            final data = response.data;
+            if (data is ResponseBody) {
+              try {
+                await data.stream.drain<void>();
+              } catch (_) {}
+            }
             final newUri = currentUri.resolve(location);
 
             // If host changed, drop Authorization header

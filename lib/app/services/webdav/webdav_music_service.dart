@@ -37,13 +37,150 @@ class WebDavDirectory {
   const WebDavDirectory({required this.name, required this.path});
 }
 
+/// Result of scanning a single WebDAV folder (PROPFIND depth 1).
+class WebDavFolderScanResult {
+  final int processed;
+  final int added;
+
+  /// Normalized display directory URI of the scanned files on the active
+  /// endpoint, if at least one audio file was found. Useful when the source
+  /// switched to an alternate endpoint so the caller can keep matching the
+  /// refreshed folder's songs.
+  final String? folderUri;
+
+  const WebDavFolderScanResult({
+    required this.processed,
+    required this.added,
+    this.folderUri,
+  });
+}
+
+/// Converts a stored folder path (typically `p.dirname(song.uri)` from
+/// `FolderSongsPage`, e.g. `https://nas.lan:5244/dav/Music/Book1`) into the
+/// directory path relative to the WebDAV client's endpoint (e.g.
+/// `/Music/Book1`), suitable for `client.readDir(...)`.
+String resolveWebDavFolderPath({
+  required String folderPath,
+  required WebDavSource source,
+  required String activeEndpoint,
+}) {
+  String normalizeDir(String input) {
+    var t = input.trim().replaceAll('\\', '/');
+    if (t.isEmpty) return '/';
+    if (!t.startsWith('/')) t = '/$t';
+    if (t.length > 1 && t.endsWith('/')) {
+      t = t.substring(0, t.length - 1);
+    }
+    return t;
+  }
+
+  String decodeRepeatedly(String input) {
+    var cur = input;
+    for (var i = 0; i < 4; i++) {
+      try {
+        final next = Uri.decodeFull(cur);
+        if (next == cur) break;
+        cur = next;
+      } catch (_) {
+        break;
+      }
+    }
+    return cur;
+  }
+
+  final raw = folderPath.trim().replaceAll('\\', '/');
+  if (raw.isEmpty || raw == '/') return '/';
+
+  final lower = raw.toLowerCase();
+  if (!lower.startsWith('http://') && !lower.startsWith('https://')) {
+    return normalizeDir(decodeRepeatedly(raw));
+  }
+
+  final schemeEnd = raw.indexOf('://');
+  final scheme = raw.substring(0, schemeEnd).toLowerCase();
+  final rest = raw.substring(schemeEnd + 3);
+  final slashIdx = rest.indexOf('/');
+  final authority = slashIdx < 0 ? rest : rest.substring(0, slashIdx);
+  final rawPath = slashIdx < 0 ? '/' : rest.substring(slashIdx);
+  final decodedPath = normalizeDir(decodeRepeatedly(rawPath));
+
+  String originKey(String s, String auth) {
+    var hostPort = auth.toLowerCase();
+    final atIdx = hostPort.lastIndexOf('@');
+    if (atIdx >= 0) {
+      hostPort = hostPort.substring(atIdx + 1);
+    }
+    if (s == 'http' && hostPort.endsWith(':80')) {
+      hostPort = hostPort.substring(0, hostPort.length - 3);
+    } else if (s == 'https' && hostPort.endsWith(':443')) {
+      hostPort = hostPort.substring(0, hostPort.length - 4);
+    }
+    return '$s://$hostPort';
+  }
+
+  final folderOrigin = originKey(scheme, authority);
+  final candidates = <String>[
+    ...source.allEndpoints,
+    if (activeEndpoint.trim().isNotEmpty)
+      normalizeWebDavEndpoint(activeEndpoint),
+  ];
+
+  String? matchedBasePath;
+  String? activeBasePath;
+  final normalizedActive = normalizeWebDavEndpoint(activeEndpoint);
+
+  for (final candidate in candidates) {
+    final uri = Uri.tryParse(candidate);
+    if (uri == null || uri.host.isEmpty) continue;
+    final candidateAuth = uri.hasPort ? '${uri.host}:${uri.port}' : uri.host;
+    final basePath = normalizeDir(decodeRepeatedly(uri.path));
+    if (candidate == normalizedActive) {
+      activeBasePath ??= basePath;
+    }
+    if (originKey(uri.scheme.toLowerCase(), candidateAuth) == folderOrigin) {
+      matchedBasePath ??= basePath;
+    }
+  }
+
+  final basePath = matchedBasePath ?? activeBasePath ?? '/';
+  if (basePath != '/') {
+    if (decodedPath == basePath) return '/';
+    if (decodedPath.startsWith('$basePath/')) {
+      return normalizeDir(decodedPath.substring(basePath.length));
+    }
+  }
+
+  return decodedPath;
+}
+
+typedef WebDavListEntriesFn =
+    Future<List<webdav.File>> Function(
+      String endpoint,
+      Map<String, String> headers,
+      String path,
+    );
+
 class WebDavMusicService {
-  final SongDao _songDao = SongDao();
-  final TagProbeService _tagProbe = TagProbeService.instance;
-  final WebDavSourceRepository _repo = WebDavSourceRepository.instance;
-  final WebDavEndpointResolver _endpointResolver =
-      WebDavEndpointResolver.instance;
-  final AppLog _logs = AppLog.instance;
+  final SongDao _songDao;
+  final TagProbeService _tagProbe;
+  final WebDavSourceRepository _repo;
+  final WebDavEndpointResolver _endpointResolver;
+  final AppLog _logs;
+  final WebDavListEntriesFn? _listEntriesOverride;
+
+  WebDavMusicService({
+    SongDao? songDao,
+    TagProbeService? tagProbe,
+    WebDavSourceRepository? repo,
+    WebDavEndpointResolver? endpointResolver,
+    AppLog? logs,
+    WebDavListEntriesFn? listEntriesOverride,
+  }) : _songDao = songDao ?? SongDao(),
+       _tagProbe = tagProbe ?? TagProbeService.instance,
+       _repo = repo ?? WebDavSourceRepository.instance,
+       _endpointResolver = endpointResolver ?? WebDavEndpointResolver.instance,
+       _logs = logs ?? AppLog.instance,
+       _listEntriesOverride = listEntriesOverride;
 
   static const _audioExts = {
     '.mp3',
@@ -417,6 +554,161 @@ class WebDavMusicService {
     return ScanResult(processed: discovered, added: added);
   }
 
+  /// Scans only a single WebDAV folder (PROPFIND depth 1) and merges newly
+  /// discovered audio files into the local database without touching other
+  /// folders or wiping existing metadata/artwork.
+  Future<WebDavFolderScanResult> scanFolder({
+    required WebDavSource source,
+    required String folderPath,
+    ValueGetter<bool>? isCancelled,
+  }) async {
+    final cancelled = isCancelled ?? () => false;
+    final resolvedEndpoint = _listEntriesOverride != null
+        ? source.endpoint
+        : await _endpointResolver.resolveActiveEndpoint(
+            source,
+            forceRefresh: true,
+          );
+    final endpoint = normalizeWebDavEndpoint(
+      resolvedEndpoint ?? source.endpoint,
+    );
+    if (endpoint.isEmpty) {
+      throw const WebDavScanException('WebDAV 服务器地址为空');
+    }
+    if (source.scrapeTagsOnScan) {
+      await _logs.ensureLoaded();
+    }
+
+    final headers = _repo.buildHeaders(source);
+    final davPath = resolveWebDavFolderPath(
+      folderPath: folderPath,
+      source: source,
+      activeEndpoint: endpoint,
+    );
+
+    final List<webdav.File> entries;
+    try {
+      if (_listEntriesOverride != null) {
+        entries = await _listEntriesOverride(endpoint, headers, davPath);
+      } else {
+        final client = _newClient(endpoint, headers);
+        entries = await _listEntriesStrict(client: client, path: davPath);
+      }
+    } catch (e) {
+      throw WebDavScanException('无法连接到 WebDAV 服务器，请检查地址、账号或网络', e);
+    }
+
+    if (cancelled()) {
+      return const WebDavFolderScanResult(processed: 0, added: 0);
+    }
+
+    final seenFiles = <String>{};
+    final collected = <SongEntity>[];
+    String? resolvedFolderUri;
+
+    for (final entry in entries) {
+      if ((entry.isDir ?? false) == true) continue;
+      final href = _normalizeWebDavHref(entry.path ?? '', endpoint);
+      if (!_isAudioFile(href)) continue;
+
+      var key = href.trim();
+      if (key.isEmpty) continue;
+      try {
+        key = Uri.parse(key).toString();
+      } catch (_) {}
+      if (!seenFiles.add(key)) continue;
+
+      var displayUri = href;
+      for (var i = 0; i < 4; i++) {
+        try {
+          final decoded = Uri.decodeFull(displayUri);
+          if (decoded == displayUri) break;
+          displayUri = decoded;
+        } catch (_) {
+          break;
+        }
+      }
+
+      resolvedFolderUri ??= p.dirname(displayUri).replaceAll('\\', '/');
+      final title = _webDavNameFromHref(displayUri);
+      final album = _webDavAlbumFromHref(displayUri);
+
+      collected.add(
+        SongEntity(
+          id: buildWebdavSongId(sourceId: source.id, hrefOrUri: href),
+          title: title.isNotEmpty ? title : '未知标题',
+          artist: source.name.trim().isNotEmpty ? source.name.trim() : '云端',
+          album: album.isNotEmpty ? album : null,
+          uri: displayUri,
+          isLocal: false,
+          headersJson: jsonEncode(headers),
+          sourceId: source.id,
+          tagsParsed: false,
+        ),
+      );
+    }
+
+    if (cancelled()) {
+      return WebDavFolderScanResult(
+        processed: collected.length,
+        added: 0,
+        folderUri: resolvedFolderUri,
+      );
+    }
+
+    if (collected.isEmpty) {
+      return const WebDavFolderScanResult(processed: 0, added: 0);
+    }
+
+    final existingList = await _songDao.fetchAll(sourceId: source.id);
+    final existingMap = {for (final s in existingList) s.id: s};
+
+    final newSongs = <SongEntity>[];
+    final updatedExisting = <SongEntity>[];
+    for (final song in collected) {
+      final existing = existingMap[song.id];
+      if (existing == null) {
+        newSongs.add(song);
+      } else if (existing.uri != song.uri ||
+          existing.headersJson != song.headersJson) {
+        // Only update existing rows when endpoint/auth changed, preserving
+        // all previously scraped tags, artwork, and timestamps.
+        updatedExisting.add(
+          _mergeWithExisting(base: song, meta: null, existing: existing),
+        );
+      }
+    }
+
+    final enrichedNew = source.scrapeTagsOnScan && newSongs.isNotEmpty
+        ? await _enrichMetadata(
+            songs: newSongs,
+            headers: headers,
+            existingMap: existingMap,
+            isCancelled: cancelled,
+            onProgress: (_) {},
+          )
+        : newSongs;
+
+    if (cancelled()) {
+      return WebDavFolderScanResult(
+        processed: collected.length,
+        added: 0,
+        folderUri: resolvedFolderUri,
+      );
+    }
+
+    final toUpsert = <SongEntity>[...updatedExisting, ...enrichedNew];
+    if (toUpsert.isNotEmpty) {
+      await _songDao.upsertSongs(toUpsert);
+    }
+
+    return WebDavFolderScanResult(
+      processed: collected.length,
+      added: enrichedNew.length,
+      folderUri: resolvedFolderUri,
+    );
+  }
+
   /// Walks the tree under [roots] breadth-first, listing up to
   /// [_dirConcurrency] directories at a time.
   ///
@@ -660,7 +952,7 @@ class WebDavMusicService {
       fileSize: fileSize ?? base.fileSize,
       format: mergedFormat,
       sourceId: base.sourceId,
-      fileModifiedMs: base.fileModifiedMs,
+      fileModifiedMs: base.fileModifiedMs ?? existing?.fileModifiedMs,
       localCoverPath: mergedCoverPath,
       localAssetId: base.localAssetId,
       tagsParsed: tagsParsed,

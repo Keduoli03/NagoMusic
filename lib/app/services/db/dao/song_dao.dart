@@ -81,6 +81,70 @@ class SongDao {
     return added;
   }
 
+  /// 批量回写封面缓存路径或本地资源 ID，不改变曲目成员、计数或排序，
+  /// 因此原地修补 `_cachedAll` 而不递增 `libraryVersion`，避免触发全库级联重载。
+  Future<void> updateCoverAndAssetPathsBatch(
+    Map<String, ({String? localCoverPath, String? localAssetId})> updates,
+  ) async {
+    if (updates.isEmpty) return;
+    final db = await DbHelper.instance.database;
+    await db.transaction((txn) async {
+      final batch = txn.batch();
+      for (final entry in updates.entries) {
+        final values = <String, Object?>{};
+        if (entry.value.localCoverPath != null) {
+          values['localCoverPath'] = entry.value.localCoverPath;
+        }
+        if (entry.value.localAssetId != null) {
+          values['localAssetId'] = entry.value.localAssetId;
+        }
+        if (values.isEmpty) continue;
+        batch.update(
+          DbConstants.tableSongs,
+          values,
+          where: 'id = ?',
+          whereArgs: [entry.key],
+        );
+      }
+      await batch.commit(noResult: true);
+    });
+    final cached = _cachedAll;
+    if (cached != null) {
+      final patched = List<SongEntity>.of(cached);
+      var changed = false;
+      for (var i = 0; i < patched.length; i++) {
+        final patch = updates[patched[i].id];
+        if (patch == null) continue;
+        patched[i] = patched[i].copyWith(
+          localCoverPath: patch.localCoverPath ?? patched[i].localCoverPath,
+          localAssetId: patch.localAssetId ?? patched[i].localAssetId,
+        );
+        changed = true;
+      }
+      if (changed) {
+        _cachedAll = patched;
+      }
+    }
+  }
+
+  Future<Map<String, int>> countBySourceAll() async {
+    final db = await DbHelper.instance.database;
+    final rows = await db.rawQuery(
+      'SELECT sourceId, COUNT(*) as total FROM ${DbConstants.tableSongs} GROUP BY sourceId',
+    );
+    final result = <String, int>{};
+    for (final row in rows) {
+      final sourceId = row['sourceId'] as String?;
+      if (sourceId == null || sourceId.isEmpty) continue;
+      final value = row['total'];
+      final count = value is int
+          ? value
+          : int.tryParse(value?.toString() ?? '') ?? 0;
+      result[sourceId] = count;
+    }
+    return result;
+  }
+
   Future<int> countBySource(String sourceId) async {
     final db = await DbHelper.instance.database;
     final result = await db.rawQuery(
@@ -212,19 +276,22 @@ class SongDao {
   Future<int> deleteByIds(List<String> ids) async {
     if (ids.isEmpty) return 0;
     final db = await DbHelper.instance.database;
-    var result = 0;
     // 同 fetchByIds：不切批的话，一次删掉一个大歌单/整个音源会撞上 SQLite 的
-    // 变量数上限。
-    for (var offset = 0; offset < ids.length; offset += _maxIdsPerQuery) {
-      final end = (offset + _maxIdsPerQuery).clamp(0, ids.length);
-      final chunk = ids.sublist(offset, end);
-      final placeholders = List.filled(chunk.length, '?').join(',');
-      result += await db.delete(
-        DbConstants.tableSongs,
-        where: 'id IN ($placeholders)',
-        whereArgs: chunk,
-      );
-    }
+    // 变量数上限；包进单个事务避免每 500 条一次 fsync。
+    final result = await db.transaction((txn) async {
+      var deleted = 0;
+      for (var offset = 0; offset < ids.length; offset += _maxIdsPerQuery) {
+        final end = (offset + _maxIdsPerQuery).clamp(0, ids.length);
+        final chunk = ids.sublist(offset, end);
+        final placeholders = List.filled(chunk.length, '?').join(',');
+        deleted += await txn.delete(
+          DbConstants.tableSongs,
+          where: 'id IN ($placeholders)',
+          whereArgs: chunk,
+        );
+      }
+      return deleted;
+    });
     _cachedAll = null;
     _bumpVersion();
     return result;

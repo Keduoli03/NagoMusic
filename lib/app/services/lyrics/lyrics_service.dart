@@ -126,6 +126,8 @@ class LyricsService {
   bool _onlineLyricsEnabled = true;
   bool _onlineLyricsTranslation = true;
   bool _preferWordByWord = true;
+  bool _settingsLoaded = false;
+  Future<void>? _settingsLoadFuture;
 
   /// 这一轮已经联网找过、但没找到歌词的歌曲。
   ///
@@ -163,12 +165,17 @@ class LyricsService {
     LyricsRepository.changes.listen(_onLyricsCacheChanged);
     _player.position.addListener(_onPositionChanged);
     _player.isPlaying.addListener(_onPlayingChanged);
-    refreshSettings();
+    _settingsLoadFuture = refreshSettings();
     _onSongChanged();
   }
 
   void notifyViewSettingsChanged() {
     viewSettingsTick.value = viewSettingsTick.value + 1;
+  }
+
+  Future<void> _ensureSettingsLoaded() async {
+    if (_settingsLoaded) return;
+    await (_settingsLoadFuture ??= refreshSettings());
   }
 
   Future<void> refreshSettings() async {
@@ -184,6 +191,7 @@ class LyricsService {
     _onlineLyricsTranslation =
         prefs.getBool(prefsOnlineLyricsTranslation) ?? true;
     _preferWordByWord = prefs.getBool(prefsPreferWordByWord) ?? true;
+    _settingsLoaded = true;
     await LyriconService.setServiceEnabled(_lyriconEnabled);
     if (!_lyriconEnabled) {
       _lyriconPosTimer?.cancel();
@@ -212,6 +220,10 @@ class LyricsService {
   }
 
   void _onPlayingChanged() {
+    if (!_player.isPlaying.value) {
+      _lyriconPosTimer?.cancel();
+      _lyriconPosTimer = null;
+    }
     _syncLyriconPlaybackState();
   }
 
@@ -233,6 +245,7 @@ class LyricsService {
   /// 用 `overwrite: false` 保存：这条只是「本地什么都没有」时的兜底，
   /// 不该盖掉用户自己刮削或放进去的歌词。
   Future<String?> _loadBiliSubtitle(SongEntity song) async {
+    _selfWritingSongId = song.id;
     try {
       final lrc = await BiliSubtitleService.instance.fetchLrc(song.id);
       if (lrc == null || lrc.trim().isEmpty) return null;
@@ -243,6 +256,10 @@ class LyricsService {
       // 但仍然值得落盘一条 w，方便排查为什么某首歌一直没歌词。
       AppLog.instance.w(_logTag, 'B 站字幕获取失败 song=${song.title}', e, s);
       return null;
+    } finally {
+      if (_selfWritingSongId == song.id) {
+        _selfWritingSongId = null;
+      }
     }
   }
 
@@ -314,7 +331,7 @@ class LyricsService {
     }
 
     try {
-      await refreshSettings();
+      await _ensureSettingsLoaded();
       var lrc = await _repo.loadLrc(song);
       if (seq != _loadSeq) return;
 
@@ -431,7 +448,7 @@ class LyricsService {
   }
 
   void _scheduleLyriconPosition(Duration position) {
-    if (!_lyriconEnabled) return;
+    if (!_lyriconEnabled || !_player.isPlaying.value) return;
     _lyriconPosTimer ??= Timer.periodic(const Duration(milliseconds: 250), (
       _,
     ) async {

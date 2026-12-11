@@ -28,6 +28,12 @@ class AppBackgroundSettings {
     sanitize: (v) => v.clamp(0.0, 1.0),
   );
 
+  /// 卡片与面板是否启用统一液态玻璃质感（半透微染 + 左上定向高光描边 + 柔和投影）。
+  static final cardGlassEnabled = PrefEntry.boolean(
+    'setting_card_glass_enabled',
+    defaultValue: true,
+  );
+
   // Legacy notifiers — the "毛玻璃质感" feature was removed. They are kept so
   // widgets that still read them compile without a rewrite, but their values
   // are pinned to "off" and no UI can flip them back on.
@@ -40,6 +46,7 @@ class AppBackgroundSettings {
     backgroundBlurSigma,
     pageGlowEnabled,
     panelOpacity,
+    cardGlassEnabled,
   ]);
 
   static Future<void> ensureLoaded() => _group.ensureLoaded();
@@ -57,4 +64,7 @@ class AppBackgroundSettings {
       pageGlowEnabled.set(enabled);
 
   static Future<void> setPanelOpacity(double value) => panelOpacity.set(value);
+
+  static Future<void> setCardGlassEnabled(bool enabled) =>
+      cardGlassEnabled.set(enabled);
 }

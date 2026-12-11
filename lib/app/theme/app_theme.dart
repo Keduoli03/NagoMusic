@@ -1,5 +1,7 @@
+import 'app_icon_size.dart';
 import 'package:flutter/material.dart';
 
+import 'app_accents.dart';
 import 'app_colors.dart';
 import 'app_icons.dart';
 import 'app_radii.dart';
@@ -14,11 +16,29 @@ import 'app_radii.dart';
 /// 里成百上千处 `scheme.onSurface` / `scheme.outline` 自动拿到新配色，不必逐处
 /// 改写成 `AppColors.of(context).text`。
 ThemeData buildAppTheme(ThemeData base, ColorScheme source) {
-  // 底色由强调色派生（博客的取色方案），所以这里不能再用写死的 light / dark。
-  final c = AppColors.fromAccent(source.primary, source.brightness);
   final isDark = source.brightness == Brightness.dark;
+  final isMono = AppAccents.isMonochrome(source.primary);
+  final c = AppColors.fromAccent(source.primary, source.brightness);
 
   final scheme = source.copyWith(
+    primary: isMono
+        ? (isDark ? AppAccents.inkWhite.dark : AppAccents.inkWhite.light)
+        : source.primary,
+    onPrimary: isMono
+        ? (isDark ? AppAccents.inkWhite.light : Colors.white)
+        : source.onPrimary,
+    primaryContainer: isMono
+        ? (isDark ? const Color(0xFF2A2B30) : const Color(0xFFECEEF2))
+        : source.primaryContainer,
+    onPrimaryContainer: isMono ? c.text : source.onPrimaryContainer,
+    secondary: isMono
+        ? (isDark ? const Color(0xFFC8CBD2) : const Color(0xFF3A3C42))
+        : source.secondary,
+    onSecondary: isMono
+        ? (isDark ? AppAccents.inkWhite.light : Colors.white)
+        : source.onSecondary,
+    secondaryContainer: isMono ? c.mediaBg : source.secondaryContainer,
+    onSecondaryContainer: isMono ? c.text : source.onSecondaryContainer,
     surface: c.surface,
     onSurface: c.text,
     onSurfaceVariant: c.muted,
@@ -179,7 +199,10 @@ ThemeData buildAppTheme(ThemeData base, ColorScheme source) {
       ),
     ),
     iconButtonTheme: IconButtonThemeData(
-      style: IconButton.styleFrom(shape: const CircleBorder()),
+      style: IconButton.styleFrom(
+        shape: const CircleBorder(),
+        minimumSize: const Size.square(AppIconSize.tapTarget),
+      ),
     ),
     // 裸 Switch 的兜底皮肤。设置项请用 AppSettingSwitchTile（内部是 AppSwitch），
     // 这里只是保证个别还没换掉的 Switch 不至于和新配色打架。

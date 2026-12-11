@@ -1,3 +1,4 @@
+import '../../../app/theme/app_icon_size.dart';
 import 'package:flutter/material.dart';
 import 'package:nagomusic/app/theme/app_icons.dart';
 
@@ -91,7 +92,11 @@ class QuickLibraryButton extends StatelessWidget {
                     color: data.accent.withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(AppRadii.chip),
                   ),
-                  child: Icon(data.icon, size: 17, color: data.accent),
+                  child: Icon(
+                    data.icon,
+                    size: AppIconSize.row,
+                    color: data.accent,
+                  ),
                 ),
                 const SizedBox(width: 8),
                 Flexible(

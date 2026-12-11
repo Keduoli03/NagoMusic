@@ -37,6 +37,7 @@ dependencies:
   dynamic_color: ^1.7.0
   shared_preferences: ^2.2.2
   dio: ^5.4.0
+  archive: ^4.0.0
   crypto: ^3.0.6
   signals: ^6.3.0
   signals_flutter: ^6.3.0
@@ -69,11 +70,11 @@ dependencies:
   qr_flutter: ^4.1.0
   # 图标统一入口由 lib/app/theme/app_icons.dart 封装，页面不得直接依赖图标库。
   phosphoricons_flutter: ^1.0.0
-  # iOS 风格液态玻璃。换掉了原来的 liquid_glass_easy —— 那个只提供「一块玻璃
-  # 面板」，底栏的 Tab、指示器、按压反馈都得自己拼，效果不好调。这个包直接给
-  # 成品的 GlassTabBar，指示器的液态形变、拖动切换都是它自带的。
-  liquid_glass_widgets: ^1.4.1
+  # 统一组件库（Miuix + HyperOS 4 玻璃组件）与底栏/浮层 iOS 27 液态玻璃（对齐 reader 项目）。
+  flutter_miuix: ^1.4.0
+  liquid_glass_widgets: ^1.26.1
   flutter_secure_storage: 9.2.4
+  morphnext: ^0.8.0
 
 dev_dependencies:
   flutter_test:

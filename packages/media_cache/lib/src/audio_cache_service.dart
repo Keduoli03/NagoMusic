@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
@@ -17,6 +18,18 @@ class AudioCacheService {
   final Map<String, Future<File?>> _inflight = {};
   final _AsyncLimiter _downloadLimiter = _AsyncLimiter(2);
   int _maxCacheBytes = 0;
+
+  /// Shared Dio instance so range segments and content-length probes reuse
+  /// TCP/TLS keep-alive connections instead of leaking a new HttpClient pool
+  /// per 2 MB segment.
+  final Dio _dio = Dio(
+    BaseOptions(
+      responseType: ResponseType.stream,
+      receiveTimeout: const Duration(seconds: 30),
+      sendTimeout: const Duration(seconds: 30),
+      connectTimeout: const Duration(seconds: 20),
+    ),
+  );
 
   /// 缓存目录，全进程只解析一次。
   ///
@@ -202,22 +215,12 @@ class AudioCacheService {
       }
     }
 
-    final dio = Dio(
-      BaseOptions(
-        responseType: ResponseType.stream,
-        receiveTimeout: const Duration(seconds: 30),
-        sendTimeout: const Duration(seconds: 30),
-        connectTimeout: const Duration(seconds: 20),
-        headers: headers,
-      ),
-    );
-
     // ignore: unused_local_variable
     final cancelToken = CancelToken();
     Response<ResponseBody> res;
     try {
       res = await HttpUtils.fetchWithManualRedirect<ResponseBody>(
-        dio,
+        _dio,
         uri,
         options: Options(
           responseType: ResponseType.stream,
@@ -398,20 +401,10 @@ class AudioCacheService {
     required RandomAccessFile raf,
     required _Mutex writeLock,
   }) async {
-    final dio = Dio(
-      BaseOptions(
-        responseType: ResponseType.stream,
-        receiveTimeout: const Duration(seconds: 30),
-        sendTimeout: const Duration(seconds: 30),
-        connectTimeout: const Duration(seconds: 20),
-        headers: headers,
-      ),
-    );
-
     Response<ResponseBody> res;
     try {
       res = await HttpUtils.fetchWithManualRedirect<ResponseBody>(
-        dio,
+        _dio,
         uri,
         options: Options(
           responseType: ResponseType.stream,
@@ -438,18 +431,30 @@ class AudioCacheService {
     }
 
     var pos = start;
+    // Buffer small 8-16 KB network chunks into 192 KB flushes so concurrent
+    // segments contend far less on writeLock + seek/write syscalls.
+    final buffer = BytesBuilder(copy: false);
+    const flushThreshold = 192 * 1024;
+    Future<void> flushBuffer() async {
+      if (buffer.isEmpty) return;
+      final data = buffer.takeBytes();
+      final writeAt = pos;
+      await writeLock.synchronized(() async {
+        await raf.setPosition(writeAt);
+        await raf.writeFrom(data);
+      });
+      pos += data.length;
+    }
+
     try {
       await for (final chunk in body.stream) {
         if (chunk.isEmpty) continue;
-        final writeAt = pos;
-        // Guard the (setPosition + writeFrom) pair: the shared RAF has a single
-        // cursor, so concurrent segments must not interleave these two calls.
-        await writeLock.synchronized(() async {
-          await raf.setPosition(writeAt);
-          await raf.writeFrom(chunk);
-        });
-        pos += chunk.length;
+        buffer.add(chunk);
+        if (buffer.length >= flushThreshold) {
+          await flushBuffer();
+        }
       }
+      await flushBuffer();
     } catch (_) {
       return false;
     }
@@ -460,40 +465,32 @@ class AudioCacheService {
     Uri uri, {
     Map<String, String>? headers,
   }) async {
-    final dio = Dio(
-      BaseOptions(
-        responseType: ResponseType.stream,
-        receiveTimeout: const Duration(seconds: 20),
-        sendTimeout: const Duration(seconds: 20),
-        connectTimeout: const Duration(seconds: 15),
-        headers: headers,
-      ),
-    );
-
     try {
       final res = await HttpUtils.fetchWithManualRedirect<ResponseBody>(
-        dio,
+        _dio,
         uri,
         options: Options(
           method: 'HEAD',
           responseType: ResponseType.stream,
+          receiveTimeout: const Duration(seconds: 20),
+          sendTimeout: const Duration(seconds: 20),
           validateStatus: (code) => code != null && code >= 200 && code < 500,
           headers: {...?headers, 'Accept-Encoding': 'identity'},
         ),
       );
+      try {
+        await res.data?.stream.drain<void>();
+      } catch (_) {}
       final len = _expectedTotalBytes(
         statusCode: res.statusCode ?? 0,
         headers: res.headers.map,
       );
-      try {
-        await res.data?.stream.drain();
-      } catch (_) {}
       if (len != null && len > 0) return len;
     } catch (_) {}
 
     try {
       final res = await HttpUtils.fetchWithManualRedirect<ResponseBody>(
-        dio,
+        _dio,
         uri,
         options: Options(
           method: 'GET',
@@ -617,6 +614,8 @@ class AudioCacheService {
       } catch (_) {}
     }
   }
+
+  Future<void> enforceCacheLimit() => _enforceCacheLimit();
 
   Future<void> _enforceCacheLimit() async {
     final limit = _maxCacheBytes;

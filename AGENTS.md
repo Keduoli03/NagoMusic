@@ -238,6 +238,11 @@ AppLog.instance.e(tag, message, [error, stack]); // 错误：永远记录 + 立�
 
 ### UI and Theming
 
+图标约定（2026-12-08）
+
+- 业务图标统一使用 AppIcons / AppIconsFilled 的 Phosphor Regular / Fill。尺寸按用途使用 AppIconSize。播放与主动收藏切换用 MorphNext，展开箭头旋转，导航直接切换选中图形。
+- 迷你栏与全屏播放器共用 TransportIcon，播放与暂停使用连续路径动画，并响应系统减少动态效果设置。
+
 玻璃面板规则（2026-12-08）
 
 - 设置与「我的」分组复用 `AppSettingSection`。玻璃模式通过行距分组，实底模式遵循调用方的分割线设置。

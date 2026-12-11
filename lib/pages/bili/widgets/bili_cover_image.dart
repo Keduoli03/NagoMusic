@@ -23,6 +23,7 @@ class BiliCoverImage extends StatefulWidget {
 
 class _BiliCoverImageState extends State<BiliCoverImage> {
   String? _cachedPath;
+  int _generation = 0;
 
   @override
   void initState() {
@@ -41,37 +42,49 @@ class _BiliCoverImageState extends State<BiliCoverImage> {
   }
 
   Future<void> _resolveCover() async {
+    final gen = ++_generation;
     final path = await BiliMusicService.instance.cacheVideoCover(
       widget.video.bvid,
       widget.video.cover,
     );
-    if (!mounted || path == null) return;
+    if (!mounted || gen != _generation || path == null) return;
     setState(() => _cachedPath = path);
   }
 
   @override
   Widget build(BuildContext context) {
     final placeholder = ColoredBox(color: AppColors.of(context).mediaBg);
-    final cachedPath = _cachedPath;
-    if (cachedPath != null) {
-      return Image.file(
-        File(cachedPath),
-        fit: widget.fit,
-        gaplessPlayback: true,
-        excludeFromSemantics: true,
-        errorBuilder: (context, error, stackTrace) =>
-            _networkOrPlaceholder(placeholder),
-      );
-    }
-    return _networkOrPlaceholder(placeholder);
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final cacheWidth =
+            constraints.hasBoundedWidth && constraints.maxWidth.isFinite
+            ? (constraints.maxWidth * dpr).round().clamp(64, 1280)
+            : null;
+        final cachedPath = _cachedPath;
+        if (cachedPath != null) {
+          return Image.file(
+            File(cachedPath),
+            fit: widget.fit,
+            cacheWidth: cacheWidth,
+            gaplessPlayback: true,
+            excludeFromSemantics: true,
+            errorBuilder: (context, error, stackTrace) =>
+                _networkOrPlaceholder(placeholder, cacheWidth),
+          );
+        }
+        return _networkOrPlaceholder(placeholder, cacheWidth);
+      },
+    );
   }
 
-  Widget _networkOrPlaceholder(Widget placeholder) {
+  Widget _networkOrPlaceholder(Widget placeholder, int? cacheWidth) {
     final cover = widget.video.cover.trim();
     if (cover.isEmpty) return placeholder;
     return Image.network(
       cover,
       fit: widget.fit,
+      cacheWidth: cacheWidth,
       gaplessPlayback: true,
       excludeFromSemantics: true,
       headers: const {

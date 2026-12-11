@@ -108,20 +108,75 @@ class PlayerService with WidgetsBindingObserver {
   /// 维持整队列一次性装载的老路径。
   ///
   /// 核心不变式：只要某个逻辑下标落在这个区间里，它在 just_audio 播放列表里的
-  /// 物理下标就**等于**这个逻辑下标本身——增量加载只往队头/队尾接，不做稀疏乱序
-  /// 拼接。`_indexSub`、播放持久化、`_handlePlayerError` 全都直接拿 `queue.value
-  /// [idx]`，靠的就是这条假设，所以不能破坏它。
+  /// 物理下标就**只是相差一个固定偏移**——增量加载只往队头/队尾接，不做稀疏乱序
+  /// 拼接，所以「物理 → 逻辑」永远是 `physical + _loadedAnchor`（[_logicalIndexFor]），
+  /// 「逻辑 → 物理」是 `logical - _loadedAnchor`（[_physicalIndexFor]）。
+  ///
+  /// 这个偏移**不是** 0：用户点第 50 首起播时，just_audio 里只有这一首，物理 0
+  /// 对应逻辑 50。任何读 `currentIndexStream` / `seek(index:)` 的地方都必须换算，
+  /// 否则轻则显示成列表第一首，重则把歌跳错。
   int? _loadedLo;
   int? _loadedHi;
 
-  void _setLoadedRange(int lo, int hi) {
-    _loadedLo = lo;
-    _loadedHi = hi;
-  }
+  /// 已加载区间里物理下标 0 对应的逻辑下标。null 表示没走增量加载，
+  /// 此时物理下标就是逻辑下标。
+  int? _loadedAnchor;
 
   void _clearLoadedRange() {
     _loadedLo = null;
     _loadedHi = null;
+    _loadedAnchor = null;
+  }
+
+  /// 整队列一次性装载完成：播放列表里的物理下标就是逻辑下标。
+  void _setFullyLoadedRange(int length) {
+    _loadedLo = 0;
+    _loadedHi = length - 1;
+    _loadedAnchor = 0;
+  }
+
+  /// 增量加载刚开始：just_audio 播放列表里暂时只有 [logicalIndex] 这一首。
+  void _beginLoadedRange(int logicalIndex) {
+    _loadedLo = logicalIndex;
+    _loadedHi = logicalIndex;
+    _loadedAnchor = logicalIndex;
+  }
+
+  void _markLoadedRangeSuffix(int logicalHi) {
+    if (_loadedLo == null) return;
+    _loadedHi = logicalHi;
+  }
+
+  /// 队头补上了逻辑下标 0 那一首，物理 0 从此对应逻辑 0。
+  void _markLoadedRangePrefix() {
+    if (_loadedLo == null) return;
+    _loadedLo = 0;
+    _loadedAnchor = 0;
+  }
+
+  /// 把 just_audio 播放列表里的物理下标还原成逻辑队列下标。
+  ///
+  /// 增量加载**只**往队头/队尾接（见类内 [_loadedLo]/[_loadedHi] 的说明），
+  /// 所以物理 → 逻辑永远是 `physical + _loadedAnchor`；`_loadedAnchor` 为 null
+  /// 表示这个队列没走增量加载（随机播放/远跳/恢复），物理下标就是逻辑下标。
+  int? _logicalIndexFor(int? physicalIndex) {
+    if (physicalIndex == null || physicalIndex < 0) return null;
+    final anchor = _loadedAnchor ?? 0;
+    final logical = physicalIndex + anchor;
+    final hi = _loadedHi;
+    if (logical < 0 || logical >= queue.value.length) return null;
+    if (hi != null && logical > hi) return null;
+    return logical;
+  }
+
+  /// 逻辑下标 → just_audio 播放列表里的物理下标，不在已加载区间里返回 null。
+  int? _physicalIndexFor(int logicalIndex) {
+    final lo = _loadedLo;
+    final hi = _loadedHi;
+    if (lo != null && hi != null && (logicalIndex < lo || logicalIndex > hi)) {
+      return null;
+    }
+    return logicalIndex - (_loadedAnchor ?? 0);
   }
 
   bool get hasLoadedAudioSource => _player.audioSource != null;
@@ -244,7 +299,7 @@ class PlayerService with WidgetsBindingObserver {
     });
     _bufferSub = _player.bufferedPositionStream.listen((value) {
       bufferedPosition.value = value;
-      _emitSnapshot(force: true);
+      _emitSnapshot();
     });
     _stateSub = _player.playerStateStream.listen((state) {
       final wasPlaying = isPlaying.value;
@@ -257,7 +312,11 @@ class PlayerService with WidgetsBindingObserver {
     _errorSub = _player.errorStream.listen((error) {
       unawaited(_handlePlayerError(error));
     });
-    _indexSub = _player.currentIndexStream.listen((idx) {
+    _indexSub = _player.currentIndexStream.listen((physicalIndex) {
+      // just_audio 报的是它自己播放列表里的物理下标。增量加载时那里面只有
+      // 「这一首 + 陆续补上的部分」，直接当逻辑下标用会把用户点的那首显示成
+      // 列表第一首（播放页/迷你播条/通知栏全错，进度也按错歌的时长画）。
+      final idx = _logicalIndexFor(physicalIndex);
       if (idx == null) return;
       currentIndex.value = idx;
       _prefetchTriggeredIndex = -1;
@@ -274,30 +333,17 @@ class PlayerService with WidgetsBindingObserver {
           duration.value = song.durationMs != null
               ? Duration(milliseconds: song.durationMs!)
               : null;
+          // 仅在真正切歌时触发元数据探测、库内水合与下一首预取；
+          // 播放/暂停时 just_audio 也会重发 currentIndexStream，不需要重复做一遍。
+          _metadataPersister.maybeProbe(song);
+          _metadataPersister.scheduleDeferredProbe(song);
+          _hydrateAndSetCurrentSong(song);
+          _sourceResolver.warmupPlaybackSources(
+            song,
+            nextSong: _nextSongForIndex(list, idx),
+          );
+          _prefetchUpcoming();
         }
-        // 还是同一首歌时**不要**重新赋值 currentSong。
-        //
-        // just_audio 在播放/暂停切换时也会重新发射 currentIndexStream，而
-        // 队列里的那个实例往往比 currentSong 更「旧」—— 封面是播放开始后才异步
-        // 下载并回填到 currentSong 的，队列元素没跟着更新。一旦覆盖回去，
-        // ArtworkWidget 看到 localCoverPath 变了会清空重载（露出占位块）、
-        // LyricsService 判定换歌会清空歌词、播放页背景的取色也会重置成主题色，
-        // 紧接着 hydrate 又把它补回来 —— 表现就是暂停时整页闪一下。
-        _metadataPersister.maybeProbe(song);
-        _metadataPersister.scheduleDeferredProbe(song);
-        _hydrateAndSetCurrentSong(song);
-        _sourceResolver.warmupPlaybackSources(
-          song,
-          nextSong: _nextSongForIndex(list, idx),
-        );
-        // 下一首的音频字节从这首一开始播就下载，而不是等到只剩 30 秒才动手
-        // （见 _maybePrefetchByRemaining）。原来的窗口在短歌、慢网络、大文件
-        // 上根本不够用——后台下载还没写完最终文件，切歌那一刻 proxy 发现文件
-        // 不完整，只能重新对源服务器发起一次网络请求，跟完全没预取一样得等。
-        // 现在给足整首歌的时长去下，慢网络也大概率能在切歌前下完。
-        // startBackgroundDownload 内部按 uri+headers 去重，跟后面 30 秒那次
-        // 重复触发不会重复下载。
-        _prefetchUpcoming();
       } else {
         position.value = Duration.zero;
         bufferedPosition.value = Duration.zero;
@@ -375,7 +421,7 @@ class PlayerService with WidgetsBindingObserver {
           initialIndex: actualIndex,
         );
         if (generation == _loadGeneration) {
-          _setLoadedRange(0, playable.length - 1);
+          _setFullyLoadedRange(playable.length);
         }
         return true;
       } catch (e, s) {
@@ -412,7 +458,7 @@ class PlayerService with WidgetsBindingObserver {
             initialIndex: actualIndex,
           );
           if (generation == _loadGeneration) {
-            _setLoadedRange(0, playable.length - 1);
+            _setFullyLoadedRange(playable.length);
           }
           return true;
         } catch (e2, s2) {
@@ -607,7 +653,7 @@ class PlayerService with WidgetsBindingObserver {
         initialIndex: actualIndex,
       );
       if (generation == _loadGeneration) {
-        _setLoadedRange(0, playable.length - 1);
+        _setFullyLoadedRange(playable.length);
       }
     } catch (e, s) {
       await stopAndClear();
@@ -695,7 +741,7 @@ class PlayerService with WidgetsBindingObserver {
         initialIndex: failedIndex,
       );
       if (generation == _loadGeneration) {
-        _setLoadedRange(0, list.length - 1);
+        _setFullyLoadedRange(list.length);
       }
       if (seekPos > Duration.zero) {
         try {
@@ -789,13 +835,12 @@ class PlayerService with WidgetsBindingObserver {
 
   Future<void> skipToIndex(int index) async {
     await _clearRestoreSession();
-    final lo = _loadedLo;
-    final hi = _loadedHi;
-    if (lo != null && hi != null && (index < lo || index > hi)) {
+    final physical = _physicalIndexFor(index);
+    if (physical == null) {
       await _reloadForFarJump(index);
       return;
     }
-    await _player.seek(Duration.zero, index: index);
+    await _player.seek(Duration.zero, index: physical);
   }
 
   Future<void> playNext(SongEntity song) async {
@@ -1051,7 +1096,7 @@ class PlayerService with WidgetsBindingObserver {
           preload: true,
         );
         if (generation == _loadGeneration) {
-          _setLoadedRange(0, session.queue.length - 1);
+          _setFullyLoadedRange(session.queue.length);
         }
       }
       if (session.isCancelled) return;
@@ -1074,8 +1119,11 @@ class PlayerService with WidgetsBindingObserver {
 
   Future<void> _startPlayback() async {
     _debugLog('startPlayback song=${currentSong.value?.title ?? 'none'}');
-    await MediaNotificationService.init(force: true);
-    final active = await _setAudioSessionActive(true);
+    final results = await Future.wait([
+      MediaNotificationService.init(force: true),
+      _setAudioSessionActive(true),
+    ]);
+    final active = results[1] as bool;
     if (!active) {
       throw Exception('Failed to activate audio session');
     }
@@ -1177,7 +1225,7 @@ class PlayerService with WidgetsBindingObserver {
           // 全量状态——不重置的话 _loadedLo/_loadedHi 还留着旧区间，next/
           // previous 的按需补齐会以为有些其实已经装好的下标还没加载。
           if (generation == _loadGeneration) {
-            _setLoadedRange(0, list.length - 1);
+            _setFullyLoadedRange(list.length);
           }
         }
       }
@@ -1400,6 +1448,11 @@ class PlayerService with WidgetsBindingObserver {
       return false;
     }
 
+    // 先把「just_audio 里只有这一首」的区间登记好再去装载：装载过程中
+    // just_audio 就会发出当前下标，_indexSub 得能把它换算回 actualIndex，
+    // 否则会落到列表第一首上。
+    _beginLoadedRange(actualIndex);
+
     final int generation;
     try {
       generation = await _loadPlaybackSourceQueue(
@@ -1409,6 +1462,7 @@ class PlayerService with WidgetsBindingObserver {
         preload: preload,
       );
     } catch (e, s) {
+      _clearLoadedRange();
       AppLog.instance.w(_logTag, '增量装载首曲失败，回退整队列建源', e, s);
       return false;
     }
@@ -1416,8 +1470,9 @@ class PlayerService with WidgetsBindingObserver {
     // 这次装载在排队等待期间被更新的请求取代了——不算失败（那个更新的请求会
     // 自己把播放器带到正确状态），但没必要再为这份已经过期的队列跑后台填充。
     if (generation == _loadGeneration) {
-      _setLoadedRange(actualIndex, actualIndex);
       unawaited(_fillQueueInBackground(playable, actualIndex, generation));
+    } else {
+      _clearLoadedRange();
     }
     return true;
   }
@@ -1448,7 +1503,7 @@ class PlayerService with WidgetsBindingObserver {
         if (generation != _loadGeneration) return;
         await _player.addAudioSources(suffixQueue.sources);
         if (generation != _loadGeneration) return;
-        _loadedHi = playable.length - 1;
+        _markLoadedRangeSuffix(playable.length - 1);
       }
       if (actualIndex > 0) {
         final prefixQueue = await _sourceResolver.buildPlaybackSourceQueue(
@@ -1457,7 +1512,7 @@ class PlayerService with WidgetsBindingObserver {
         if (generation != _loadGeneration) return;
         await _player.insertAudioSources(0, prefixQueue.sources);
         if (generation != _loadGeneration) return;
-        _loadedLo = 0;
+        _markLoadedRangePrefix();
       }
     } catch (e, s) {
       // 后台补全失败不影响正在播的这首——真播到还没补上的那首时，
@@ -1493,11 +1548,11 @@ class PlayerService with WidgetsBindingObserver {
       if (forward) {
         await _player.addAudioSources([source]);
         if (generation != _loadGeneration) return;
-        _loadedHi = index;
+        _markLoadedRangeSuffix(index);
       } else {
         await _player.insertAudioSources(0, [source]);
         if (generation != _loadGeneration) return;
-        _loadedLo = index;
+        _markLoadedRangePrefix();
       }
     } catch (e, s) {
       AppLog.instance.w(_logTag, '按需补齐下标 $index 失败', e, s);
@@ -1520,7 +1575,7 @@ class PlayerService with WidgetsBindingObserver {
         initialIndex: index,
       );
       if (generation == _loadGeneration) {
-        _setLoadedRange(0, list.length - 1);
+        _setFullyLoadedRange(list.length);
       }
       if (wasPlaying) {
         await _startPlayback();

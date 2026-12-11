@@ -7,6 +7,7 @@ import 'package:dio/dio.dart' as dio;
 import 'package:shelf/shelf.dart';
 import 'package:shelf/shelf_io.dart' as shelf_io;
 
+import 'audio_cache_service.dart';
 import 'http_utils.dart';
 
 /// Reports a proxy failure to the log.
@@ -378,11 +379,18 @@ class AudioProxyServer {
 
     // Handle edge cases where resumption might fail or be rejected
 
+    Future<void> drainResponse(dio.Response<dio.ResponseBody>? resp) async {
+      try {
+        await resp?.data?.stream.drain<void>();
+      } catch (_) {}
+    }
+
     // 1. If remote returns 404/405 for HEAD, try generic GET
     if (request.method == 'HEAD' &&
         (remoteStatus == HttpStatus.notFound ||
             remoteStatus == HttpStatus.methodNotAllowed) &&
         effectiveRangeHeader == null) {
+      await drainResponse(remoteResponse);
       try {
         remoteResponse = await _fetchRemoteResponse(
           source,
@@ -395,6 +403,7 @@ class AudioProxyServer {
 
     // 2. If remote returns 404 (Not Found) when we asked for a range, try clearing cache and fetching all
     if (remoteStatus == HttpStatus.notFound && effectiveRangeHeader != null) {
+      await drainResponse(remoteResponse);
       try {
         if (await tmpFile.exists()) {
           await tmpFile.delete();
@@ -418,6 +427,7 @@ class AudioProxyServer {
     // 3. If remote says Range Not Satisfiable, clear cache and retry with original range
     if (remoteStatus == HttpStatus.requestedRangeNotSatisfiable &&
         isResumeCandidate) {
+      await drainResponse(remoteResponse);
       try {
         if (await tmpFile.exists()) {
           await tmpFile.delete();
@@ -438,19 +448,10 @@ class AudioProxyServer {
       remoteStatus = remoteResponse.statusCode ?? 0;
     }
 
-    // 4. Log other errors
-    if (remoteStatus >= 400) {
-      _logProxyFailure(
-        'upstream returned $remoteStatus for '
-        '${HttpUtils.redactUri(remoteResponse.realUri)}',
-        null,
-      );
-      return Response(remoteStatus);
-    }
-
-    // 5. If Internal Server Error with range, try without range
-    if (remoteResponse.statusCode == HttpStatus.internalServerError &&
+    // 4. If Internal Server Error with range, try without range before failing
+    if (remoteStatus == HttpStatus.internalServerError &&
         effectiveRangeHeader != null) {
+      await drainResponse(remoteResponse);
       try {
         remoteResponse = await _fetchRemoteResponse(
           source,
@@ -458,10 +459,23 @@ class AudioProxyServer {
           method: request.method,
         );
         localLength = 0;
+        effectiveRangeHeader = null;
+        remoteStatus = remoteResponse.statusCode ?? 0;
       } catch (e) {
         _logProxyFailure('upstream retry after 500 failed', e);
         return Response(HttpStatus.badGateway);
       }
+    }
+
+    // 5. Log other errors and release upstream stream
+    if (remoteStatus >= 400) {
+      await drainResponse(remoteResponse);
+      _logProxyFailure(
+        'upstream returned $remoteStatus for '
+        '${HttpUtils.redactUri(remoteResponse.realUri)}',
+        null,
+      );
+      return Response(remoteStatus);
     }
 
     // Determine if we are actually resuming based on response
@@ -563,6 +577,11 @@ class AudioProxyServer {
       }
     }
 
+    if (request.method == 'HEAD') {
+      await drainResponse(remoteResponse);
+      return Response(status, headers: headers);
+    }
+
     if (canCache && shouldComplete) {
       // Acquire the per-file cache-write lock; if another request holds it,
       // stream without caching so we never interleave .tmp writes.
@@ -573,17 +592,6 @@ class AudioProxyServer {
           mode: isResuming ? FileMode.append : FileMode.write,
         );
       }
-    }
-
-    if (request.method == 'HEAD') {
-      if (ownsCacheWrite) {
-        // No body will be written for HEAD; release the lock and close sink.
-        _activeCacheWrites.remove(cacheFile.path);
-        try {
-          await sink?.close();
-        } catch (_) {}
-      }
-      return Response(status, headers: headers);
     }
 
     final responseStream = remoteResponse.data?.stream;
@@ -699,6 +707,7 @@ class AudioProxyServer {
             '${cacheFile.path}.complete',
           ).writeAsString('1', flush: true);
         } catch (_) {}
+        unawaited(AudioCacheService.instance.enforceCacheLimit());
       }
       if (ownsCacheWrite) {
         _activeCacheWrites.remove(cacheFile.path);
@@ -729,12 +738,16 @@ class AudioProxyServer {
               _client,
               upstream,
               options: dio.Options(
+                method: method,
                 headers: currentHeaders,
                 responseType: dio.ResponseType.stream,
               ),
             );
         // 403 在带签名的直链上就是「地址过期了」，重新解析一次再打。
         if (response.statusCode == HttpStatus.forbidden && retryCount < 2) {
+          try {
+            await response.data?.stream.drain<void>();
+          } catch (_) {}
           source.invalidate();
           retryCount++;
           continue;

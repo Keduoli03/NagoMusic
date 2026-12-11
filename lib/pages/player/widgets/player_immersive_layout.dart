@@ -1,3 +1,5 @@
+import '../../../app/theme/app_icon_size.dart';
+import '../../../components/player/transport_icon.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_lyric/core/lyric_model.dart';
 import 'package:signals/signals_flutter.dart';
@@ -286,31 +288,39 @@ class _ImmersiveControls extends StatelessWidget {
           mainAxisAlignment: MainAxisAlignment.spaceAround,
           children: [
             IconButton(
-              iconSize: AppSpacing.xl,
+              iconSize: AppIconSize.navigation,
               color: color,
-              icon: const Icon(AppIcons.repeat),
+              icon: Icon(switch (player.playbackModeSignal.value) {
+                PlaybackMode.shuffle => AppIcons.shuffle,
+                PlaybackMode.loop => AppIcons.repeat,
+                PlaybackMode.single => AppIcons.repeatOnce,
+              }),
               onPressed: player.cyclePlaybackMode,
             ),
             IconButton(
-              iconSize: AppSpacing.xxl,
+              iconSize: AppIconSize.skip,
               color: color,
               icon: const Icon(AppIconsFilled.skipPrevious),
               onPressed: player.previous,
             ),
             IconButton(
-              iconSize: AppSpacing.playGlyph,
+              iconSize: AppIconSize.play,
               color: color,
-              icon: Icon(playing ? AppIconsFilled.pause : AppIconsFilled.play),
+              icon: TransportIcon(
+                playing ? AppIconsFilled.pause : AppIconsFilled.play,
+                size: AppIconSize.play,
+                color: color,
+              ),
               onPressed: player.togglePlayPause,
             ),
             IconButton(
-              iconSize: AppSpacing.xxl,
+              iconSize: AppIconSize.skip,
               color: color,
               icon: const Icon(AppIconsFilled.skipNext),
               onPressed: player.next,
             ),
             IconButton(
-              iconSize: AppSpacing.xl,
+              iconSize: AppIconSize.navigation,
               color: color,
               icon: const Icon(AppIcons.queue),
               onPressed: () => showPlayerPlaylistSheet(context, player),

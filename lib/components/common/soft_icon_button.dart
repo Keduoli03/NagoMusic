@@ -1,19 +1,14 @@
+import '../../app/theme/app_icon_size.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_miuix/miuix.dart';
 
 import '../../app/services/haptic_service.dart';
 import '../../app/theme/app_radii.dart';
 
-/// 淡底方角图标按钮 —— 替代 Material 的 `IconButton.filledTonal` / 裸 `IconButton`。
+/// 统一行内图标按钮 —— 基于 `flutter_miuix` 的 `MiuixIconButton`。
 ///
-/// 原生那两个的问题：`filledTonal` 是个 40+ 的正圆，色块重、和页面里方角的卡片
-/// 不是一个语言；裸 `IconButton` 又只剩一个孤零零的图标，看不出是可点的控件。
-///
-/// 这里是方角（[AppRadii.chip]）+ 强调色淡底，尺寸自定，和卡片同一套圆角语言。
-///
-/// ```dart
-/// SoftIconButton(icon: AppIcons.play, onTap: play)          // 淡底
-/// SoftIconButton(icon: AppIcons.play, onTap: play, filled: true) // 实心
-/// ```
+/// 行内/卡片内按钮不做模糊玻璃与外阴影，保持干净利落的 Miuix 触控反馈；
+/// 顶栏/底栏等悬浮在滚动内容上的按钮才使用 OS4 液态玻璃（`MiuixGlassIconButton`）。
 class SoftIconButton extends StatelessWidget {
   const SoftIconButton({
     super.key,
@@ -41,7 +36,7 @@ class SoftIconButton extends StatelessWidget {
 
   final String? tooltip;
 
-  /// true = 实心强调底 + 白图标（主操作）；false = 12% 淡底 + 强调色图标。
+  /// true = 实心强调底 + 白图标（主操作）；false = 强调色淡底 + 强调色图标。
   final bool filled;
 
   /// 圆角，默认 [AppRadii.chip]。
@@ -51,26 +46,27 @@ class SoftIconButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final accent = color ?? Theme.of(context).colorScheme.primary;
     final enabled = onTap != null;
-    final r = BorderRadius.circular(radius ?? AppRadii.chip);
+    final resolvedIconSize = iconSize ?? AppIconSize.row;
+    final resolvedRadius = radius ?? AppRadii.chip;
     final bg = filled ? accent : accent.withValues(alpha: 0.12);
     final fg = filled ? Colors.white : accent;
 
-    Widget button = Material(
-      color: Colors.transparent,
-      child: InkWell(
-        borderRadius: r,
-        onTap: enabled
+    Widget button = SizedBox(
+      width: size,
+      height: size,
+      child: MiuixIconButton(
+        onPressed: enabled
             ? () {
                 Haptics.tap();
                 onTap!();
               }
             : null,
-        child: Ink(
-          width: size,
-          height: size,
-          decoration: BoxDecoration(color: bg, borderRadius: r),
-          child: Icon(icon, size: iconSize ?? size * 0.55, color: fg),
-        ),
+        enabled: enabled,
+        backgroundColor: bg,
+        cornerRadius: resolvedRadius,
+        minWidth: size,
+        minHeight: size,
+        child: Icon(icon, size: resolvedIconSize, color: fg),
       ),
     );
 

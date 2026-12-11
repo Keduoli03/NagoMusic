@@ -2,9 +2,10 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_miuix/miuix.dart';
 
+import '../../app/theme/app_colors.dart';
 import '../../app/theme/app_motion.dart';
-import '../../app/theme/app_radii.dart';
 import '../../app/theme/app_spacing.dart';
 import '../../app/theme/app_typography.dart';
 
@@ -146,26 +147,28 @@ class _ToastWidgetState extends State<_ToastWidget>
               child: Center(
                 child: Material(
                   color: Colors.transparent,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: AppSpacing.xl,
-                      vertical: AppSpacing.md,
+                  child: MiuixSurface(
+                    color: AppColors.of(context).surface,
+                    contentColor: AppColors.of(context).text,
+                    cornerRadius: 999,
+                    squircleEnabled: false,
+                    shadowElevation: 8,
+                    border: Border.all(
+                      color: AppColors.of(context).line,
+                      width: 0.5,
                     ),
-                    decoration: const BoxDecoration(
-                      color: Color(0xE6303030),
-                      borderRadius: AppRadii.rPill,
-                      boxShadow: [
-                        BoxShadow(
-                          color: Color(0x1A000000),
-                          blurRadius: 20,
-                          offset: Offset(0, 6),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.xl,
+                        vertical: AppSpacing.md,
+                      ),
+                      child: Text(
+                        widget.message,
+                        textAlign: TextAlign.center,
+                        style: AppTypography.bodyLg.on(
+                          AppColors.of(context).text,
                         ),
-                      ],
-                    ),
-                    child: Text(
-                      widget.message,
-                      textAlign: TextAlign.center,
-                      style: AppTypography.bodyLg.on(Colors.white),
+                      ),
                     ),
                   ),
                 ),

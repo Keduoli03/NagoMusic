@@ -2,28 +2,43 @@ import 'package:flutter/material.dart';
 import 'package:lpinyin/lpinyin.dart';
 
 class IndexUtils {
+  static final Map<int, String> _leadingLetterCache = <int, String>{};
+
   static String leadingLetter(String text) {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return '#';
 
-    final firstChar = trimmed.substring(0, 1).toUpperCase();
-    if (RegExp(r'[A-Z]').hasMatch(firstChar)) {
-      return firstChar;
+    final firstUnit = trimmed.codeUnitAt(0);
+    // Fast-path ASCII A-Z / a-z / 0-9 without allocating RegExp or substrings.
+    if (firstUnit >= 0x41 && firstUnit <= 0x5A) {
+      return String.fromCharCode(firstUnit);
     }
-
-    if (RegExp(r'[0-9]').hasMatch(firstChar)) {
+    if (firstUnit >= 0x61 && firstUnit <= 0x7A) {
+      return String.fromCharCode(firstUnit - 32);
+    }
+    if (firstUnit >= 0x30 && firstUnit <= 0x39) {
       return '0';
     }
 
+    final cached = _leadingLetterCache[firstUnit];
+    if (cached != null) return cached;
+
+    var result = '#';
     final pinyin = PinyinHelper.getFirstWordPinyin(trimmed);
     if (pinyin.isNotEmpty) {
-      final pinyinFirst = pinyin.substring(0, 1).toUpperCase();
-      if (RegExp(r'[A-Z]').hasMatch(pinyinFirst)) {
-        return pinyinFirst;
+      final pUnit = pinyin.codeUnitAt(0);
+      if (pUnit >= 0x41 && pUnit <= 0x5A) {
+        result = String.fromCharCode(pUnit);
+      } else if (pUnit >= 0x61 && pUnit <= 0x7A) {
+        result = String.fromCharCode(pUnit - 32);
       }
     }
 
-    return '#';
+    if (_leadingLetterCache.length >= 4096) {
+      _leadingLetterCache.clear();
+    }
+    _leadingLetterCache[firstUnit] = result;
+    return result;
   }
 
   static List<String> defaultLetters() {
@@ -192,47 +207,49 @@ class DraggableScrollbar extends StatelessWidget {
           },
           onVerticalDragEnd: (_) => onDragEnd(),
           onVerticalDragCancel: onDragEnd,
-          child: SizedBox(
-            width: 24,
-            height: totalHeight,
-            child: AnimatedBuilder(
-              animation: controller,
-              builder: (context, child) {
-                if (!controller.hasClients) return const SizedBox.shrink();
+          child: RepaintBoundary(
+            child: SizedBox(
+              width: 24,
+              height: totalHeight,
+              child: AnimatedBuilder(
+                animation: controller,
+                builder: (context, child) {
+                  if (!controller.hasClients) return const SizedBox.shrink();
 
-                final maxScroll = controller.position.maxScrollExtent;
-                if (maxScroll <= 0) return const SizedBox.shrink();
+                  final maxScroll = controller.position.maxScrollExtent;
+                  if (maxScroll <= 0) return const SizedBox.shrink();
 
-                final currentScroll = controller.offset.clamp(0.0, maxScroll);
-                final scrollFraction = currentScroll / maxScroll;
+                  final currentScroll = controller.offset.clamp(0.0, maxScroll);
+                  final scrollFraction = currentScroll / maxScroll;
 
-                final viewPort = controller.position.viewportDimension;
-                final contentHeight = maxScroll + viewPort;
-                final thumbHeight = (viewPort / contentHeight * totalHeight)
-                    .clamp(40.0, totalHeight);
+                  final viewPort = controller.position.viewportDimension;
+                  final contentHeight = maxScroll + viewPort;
+                  final thumbHeight = (viewPort / contentHeight * totalHeight)
+                      .clamp(40.0, totalHeight);
 
-                final availableSlide = totalHeight - thumbHeight;
-                final thumbTop = scrollFraction * availableSlide;
+                  final availableSlide = totalHeight - thumbHeight;
+                  final thumbTop = scrollFraction * availableSlide;
 
-                return Stack(
-                  children: [
-                    Positioned(
-                      top: thumbTop,
-                      right: 4,
-                      child: Container(
-                        width: 4,
-                        height: thumbHeight,
-                        decoration: BoxDecoration(
-                          color: Theme.of(
-                            context,
-                          ).colorScheme.onSurface.withValues(alpha: 0.3),
-                          borderRadius: BorderRadius.circular(2),
+                  return Stack(
+                    children: [
+                      Positioned(
+                        top: thumbTop,
+                        right: 4,
+                        child: Container(
+                          width: 4,
+                          height: thumbHeight,
+                          decoration: BoxDecoration(
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.onSurface.withValues(alpha: 0.3),
+                            borderRadius: BorderRadius.circular(2),
+                          ),
                         ),
                       ),
-                    ),
-                  ],
-                );
-              },
+                    ],
+                  );
+                },
+              ),
             ),
           ),
         );

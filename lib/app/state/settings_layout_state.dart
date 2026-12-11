@@ -1,7 +1,7 @@
 import 'pref_entry.dart';
 
-/// 底栏外观。[liquidGlass] 由 `liquid_glass_widgets` 的 GlassTabBar 渲染：
-/// 磨砂底色 + 会液态形变的选中指示器，还支持长按拖动切 Tab。
+/// 底栏外观。[liquidGlass] 由 `flutter_miuix` 的 HyperOS 4 `MiuixGlassNavigationBar` 渲染：
+/// 液态玻璃折射底色 + 连续滑动指示器，支持按下即选与跨项拖拽切 Tab。
 enum AppBottomBarStyle { standard, liquidGlass }
 
 class AppLayoutSettings {

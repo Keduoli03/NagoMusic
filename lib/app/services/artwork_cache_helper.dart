@@ -7,6 +7,34 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 class ArtworkCacheHelper {
+  static Future<Directory>? _cacheDirFuture;
+
+  static Future<Directory> _ensureCacheDir({bool create = false}) async {
+    final existing = _cacheDirFuture;
+    if (existing != null) {
+      final dir = await existing;
+      if (create && !await dir.exists()) {
+        await dir.create(recursive: true);
+      }
+      return dir;
+    }
+    final future = () async {
+      final dir = await getApplicationDocumentsDirectory();
+      final cacheDir = Directory(p.join(dir.path, 'artwork_cache'));
+      if (create && !await cacheDir.exists()) {
+        await cacheDir.create(recursive: true);
+      }
+      return cacheDir;
+    }();
+    _cacheDirFuture = future;
+    try {
+      return await future;
+    } catch (_) {
+      _cacheDirFuture = null;
+      rethrow;
+    }
+  }
+
   /// 压缩并缓存封面，返回缓存文件路径。
   ///
   /// 默认按 [key] 取文件名，同一个 key 已经缓存过就直接返回旧路径、不重复压缩。
@@ -30,11 +58,7 @@ class ArtworkCacheHelper {
   }) async {
     if (bytes.isEmpty) return null;
     try {
-      final dir = await getApplicationDocumentsDirectory();
-      final cacheDir = Directory(p.join(dir.path, 'artwork_cache'));
-      if (!await cacheDir.exists()) {
-        await cacheDir.create(recursive: true);
-      }
+      final cacheDir = await _ensureCacheDir(create: true);
       final name = replaceExisting
           ? '${fnv1a32Hex(key)}_${_contentFingerprint(bytes)}'
           : fnv1a32Hex(key);
@@ -73,8 +97,7 @@ class ArtworkCacheHelper {
   /// without fetching or recompressing. Lets callers skip redundant downloads.
   static Future<String?> cachedPathIfExists({required String key}) async {
     try {
-      final dir = await getApplicationDocumentsDirectory();
-      final cacheDir = Directory(p.join(dir.path, 'artwork_cache'));
+      final cacheDir = await _ensureCacheDir();
       final name = fnv1a32Hex(key);
       final target = File(p.join(cacheDir.path, '$name.jpg'));
       if (await target.exists()) return target.path;
@@ -84,8 +107,7 @@ class ArtworkCacheHelper {
 
   static Future<void> removeCachedArtwork({required String key}) async {
     try {
-      final dir = await getApplicationDocumentsDirectory();
-      final cacheDir = Directory(p.join(dir.path, 'artwork_cache'));
+      final cacheDir = await _ensureCacheDir();
       final name = fnv1a32Hex(key);
       final target = File(p.join(cacheDir.path, '$name.jpg'));
       if (await target.exists()) {
@@ -98,8 +120,7 @@ class ArtworkCacheHelper {
     final pth = path.trim();
     if (pth.isEmpty) return;
     try {
-      final dir = await getApplicationDocumentsDirectory();
-      final cacheDir = Directory(p.join(dir.path, 'artwork_cache'));
+      final cacheDir = await _ensureCacheDir();
       final normalizedPath = File(pth).absolute.path;
       final normalizedDir = cacheDir.absolute.path;
       if (!normalizedPath.startsWith(normalizedDir)) return;

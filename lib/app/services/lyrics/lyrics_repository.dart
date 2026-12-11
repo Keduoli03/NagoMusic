@@ -31,21 +31,34 @@ class LyricsRepository {
     _changes.add(songId);
   }
 
-  Future<String?> loadLrc(SongEntity song) async {
-    final embedded = await _readFromEmbeddedTags(song);
-    if (embedded != null && embedded.trim().isNotEmpty) {
-      await _writeToCache(song.id, embedded);
-      return embedded;
-    }
+  static Future<Directory>? _lyricsDirFuture;
 
+  static Future<Directory> _ensureLyricsDir() {
+    return _lyricsDirFuture ??= () async {
+      final dir = await getApplicationSupportDirectory();
+      final lyricsDir = Directory(p.join(dir.path, 'lyrics'));
+      if (!await lyricsDir.exists()) {
+        await lyricsDir.create(recursive: true);
+      }
+      return lyricsDir;
+    }();
+  }
+
+  Future<String?> loadLrc(SongEntity song) async {
     final cached = await _readFromCache(song.id);
     if (cached != null && cached.trim().isNotEmpty) {
       return cached;
     }
 
+    final embedded = await _readFromEmbeddedTags(song);
+    if (embedded != null && embedded.trim().isNotEmpty) {
+      await _writeToCache(song.id, embedded, notify: false);
+      return embedded;
+    }
+
     final local = await _readFromLocalSidecar(song);
     if (local != null && local.trim().isNotEmpty) {
-      await _writeToCache(song.id, local);
+      await _writeToCache(song.id, local, notify: false);
       return local;
     }
     return null;
@@ -139,18 +152,17 @@ class LyricsRepository {
     String songId,
     String content, {
     String extension = 'lrc',
+    bool notify = true,
   }) async {
     try {
-      final dir = await getApplicationSupportDirectory();
-      final lyricsDir = Directory(p.join(dir.path, 'lyrics'));
-      if (!await lyricsDir.exists()) {
-        await lyricsDir.create(recursive: true);
-      }
+      final lyricsDir = await _ensureLyricsDir();
       final file = File(
         p.join(lyricsDir.path, '${fnv1a64Hex(songId)}.$extension'),
       );
       await file.writeAsString(content, flush: true);
-      _notifyChanged(songId);
+      if (notify) {
+        _notifyChanged(songId);
+      }
     } catch (e, s) {
       AppLog.instance.w(_logTag, '写入歌词缓存失败 songId=$songId', e, s);
     }
@@ -160,8 +172,8 @@ class LyricsRepository {
     String songId, {
     String extension = 'lrc',
   }) async {
-    final dir = await getApplicationSupportDirectory();
-    return File(p.join(dir.path, 'lyrics', '${fnv1a64Hex(songId)}.$extension'));
+    final lyricsDir = await _ensureLyricsDir();
+    return File(p.join(lyricsDir.path, '${fnv1a64Hex(songId)}.$extension'));
   }
 
   Future<String?> _readFromEmbeddedTags(SongEntity song) async {

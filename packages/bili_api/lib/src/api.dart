@@ -110,6 +110,9 @@ class BiliApi {
 
   // -------------------------------------------------------------- WBI 签名
 
+  Future<String>? _mixinKeyInflight;
+  Future<void>? _buvidInflight;
+
   /// 拉取并缓存 mixin key。B 站每天换一次 key，这里按天失效。
   Future<String> _ensureMixinKey() async {
     final cached = _mixinKey;
@@ -119,26 +122,40 @@ class BiliApi {
         DateTime.now().difference(at).inHours < 6) {
       return cached;
     }
-    final response = await _get('https://api.bilibili.com/x/web-interface/nav');
-    // 未登录时 nav 会返回 code -101，但 wbi_img 照样在 data 里，所以不能用 _unwrap。
-    final body = response.data;
-    final map = body is Map<String, dynamic> ? body : <String, dynamic>{};
-    final data = map['data'];
-    final wbi = data is Map ? data['wbi_img'] : null;
-    if (wbi is! Map) {
-      throw const BiliApiException(-1, '获取 WBI 密钥失败');
+    final inflight = _mixinKeyInflight;
+    if (inflight != null) return inflight;
+    final future = () async {
+      final response = await _get(
+        'https://api.bilibili.com/x/web-interface/nav',
+      );
+      // 未登录时 nav 会返回 code -101，但 wbi_img 照样在 data 里，所以不能用 _unwrap。
+      final body = response.data;
+      final map = body is Map<String, dynamic> ? body : <String, dynamic>{};
+      final data = map['data'];
+      final wbi = data is Map ? data['wbi_img'] : null;
+      if (wbi is! Map) {
+        throw const BiliApiException(-1, '获取 WBI 密钥失败');
+      }
+      final imgKey = _keyFromUrl(wbi['img_url']);
+      final subKey = _keyFromUrl(wbi['sub_url']);
+      final raw = '$imgKey$subKey';
+      final buffer = StringBuffer();
+      for (final index in _mixinKeyEncTab) {
+        if (index < raw.length) buffer.write(raw[index]);
+        if (buffer.length == 32) break;
+      }
+      _mixinKey = buffer.toString();
+      _mixinKeyAt = DateTime.now();
+      return _mixinKey!;
+    }();
+    _mixinKeyInflight = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_mixinKeyInflight, future)) {
+        _mixinKeyInflight = null;
+      }
     }
-    final imgKey = _keyFromUrl(wbi['img_url']);
-    final subKey = _keyFromUrl(wbi['sub_url']);
-    final raw = '$imgKey$subKey';
-    final buffer = StringBuffer();
-    for (final index in _mixinKeyEncTab) {
-      if (index < raw.length) buffer.write(raw[index]);
-      if (buffer.length == 32) break;
-    }
-    _mixinKey = buffer.toString();
-    _mixinKeyAt = DateTime.now();
-    return _mixinKey!;
   }
 
   /// `https://i0.hdslb.com/bfs/wbi/<key>.png` → `<key>`
@@ -182,7 +199,20 @@ class BiliApi {
   Future<void> ensureBuvid() async {
     final account = await _cookies.load();
     if (account.anon.containsKey('buvid3')) return;
+    final inflight = _buvidInflight;
+    if (inflight != null) return inflight;
+    final future = _ensureBuvidInner(account);
+    _buvidInflight = future;
+    try {
+      await future;
+    } finally {
+      if (identical(_buvidInflight, future)) {
+        _buvidInflight = null;
+      }
+    }
+  }
 
+  Future<void> _ensureBuvidInner(BiliAccount account) async {
     final anon = <String, String>{};
     try {
       final home = await _dio.get<dynamic>(

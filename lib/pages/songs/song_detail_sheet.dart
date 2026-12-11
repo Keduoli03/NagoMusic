@@ -1,3 +1,4 @@
+import '../../components/common/state_icons.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -81,6 +82,7 @@ class SongDetailSheet extends StatefulWidget {
 
 class _SongDetailSheetState extends State<SongDetailSheet> {
   final PlaylistsService _playlists = PlaylistsService.instance;
+  bool _favoriteReady = false;
   bool _isFavorite = false;
   bool _loadingFavorite = true;
   bool _downloading = false;
@@ -107,6 +109,7 @@ class _SongDetailSheetState extends State<SongDetailSheet> {
     final name = (favorite?.name ?? '').trim();
     if (!mounted) return;
     setState(() {
+      _favoriteReady = true;
       _isFavorite = next;
       _loadingFavorite = false;
       if (name.isNotEmpty) {
@@ -268,8 +271,9 @@ class _SongDetailSheetState extends State<SongDetailSheet> {
                     ),
                   ),
                   IconButton(
-                    icon: Icon(
-                      _isFavorite ? AppIconsFilled.heart : AppIcons.heart,
+                    icon: FavoriteIcon(
+                      selected: _isFavorite,
+                      animate: _favoriteReady,
                       color: _isFavorite ? theme.colorScheme.error : null,
                     ),
                     onPressed: _loadingFavorite ? null : _toggleFavorite,

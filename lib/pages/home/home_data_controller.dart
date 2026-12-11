@@ -248,23 +248,14 @@ class HomeDataController {
     List<WebDavSource> sources,
     List<NavidromeSource> navidromeSources,
   ) async {
-    final entries = await Future.wait(
-      sources.map(
-        (s) async =>
-            MapEntry<String, int>(s.id, await _songDao.countBySource(s.id)),
-      ),
-    );
-    final navidromeEntries = await Future.wait(
-      navidromeSources.map(
-        (s) async =>
-            MapEntry<String, int>(s.id, await _songDao.countBySource(s.id)),
-      ),
-    );
+    final countsBySource = await _songDao.countBySourceAll();
     return HomeWebDavCountsRefresh(
       webDavSources: sources,
-      webDavCounts: {for (final e in entries) e.key: e.value},
+      webDavCounts: {for (final s in sources) s.id: countsBySource[s.id] ?? 0},
       navidromeSources: navidromeSources,
-      navidromeCounts: {for (final e in navidromeEntries) e.key: e.value},
+      navidromeCounts: {
+        for (final s in navidromeSources) s.id: countsBySource[s.id] ?? 0,
+      },
     );
   }
 

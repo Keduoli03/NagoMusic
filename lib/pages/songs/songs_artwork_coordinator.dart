@@ -258,7 +258,11 @@ class SongsArtworkCoordinator {
             '[SongsArtwork] persist id=${song.id} asset=${updated.localAssetId} cover=${updated.localCoverPath}',
           );
         }
-        unawaited(_songDao.upsertSongs([updated]));
+        _enqueuePersistCoverPatch(
+          song.id,
+          localCoverPath: shouldUpdateCover ? cachedPath : null,
+          localAssetId: shouldUpdateAssetId ? resolvedAssetId : null,
+        );
         onSongUpdated(updated);
       }
       _rememberArtwork(song.id, bytes);
@@ -271,6 +275,33 @@ class SongsArtworkCoordinator {
       }
       return null;
     }
+  }
+
+  final Map<String, ({String? localCoverPath, String? localAssetId})>
+  _pendingCoverPatches = {};
+  Timer? _persistFlushTimer;
+
+  void _enqueuePersistCoverPatch(
+    String songId, {
+    String? localCoverPath,
+    String? localAssetId,
+  }) {
+    final prev = _pendingCoverPatches[songId];
+    _pendingCoverPatches[songId] = (
+      localCoverPath: localCoverPath ?? prev?.localCoverPath,
+      localAssetId: localAssetId ?? prev?.localAssetId,
+    );
+    _persistFlushTimer?.cancel();
+    _persistFlushTimer = Timer(const Duration(milliseconds: 600), () {
+      _persistFlushTimer = null;
+      if (_pendingCoverPatches.isEmpty) return;
+      final batch =
+          Map<String, ({String? localCoverPath, String? localAssetId})>.of(
+            _pendingCoverPatches,
+          );
+      _pendingCoverPatches.clear();
+      unawaited(_songDao.updateCoverAndAssetPathsBatch(batch));
+    });
   }
 
   void _rememberArtwork(String id, Uint8List bytes) {

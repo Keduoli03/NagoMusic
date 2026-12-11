@@ -1,3 +1,4 @@
+import '../../app/theme/app_icon_size.dart';
 import 'dart:async';
 
 import 'package:bili_api/bili_api.dart';
@@ -286,7 +287,11 @@ class BiliVideoTile extends StatelessWidget {
                     const SizedBox(height: 5),
                     Row(
                       children: [
-                        Icon(AppIcons.person, size: 13, color: c.muted),
+                        Icon(
+                          AppIcons.person,
+                          size: AppIconSize.auxiliary,
+                          color: c.muted,
+                        ),
                         const SizedBox(width: 3),
                         Expanded(
                           child: Text(

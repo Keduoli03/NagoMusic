@@ -11,12 +11,24 @@ class DbHelper {
   static final DbHelper instance = DbHelper._internal();
 
   Database? _db;
+  Future<Database>? _openingFuture;
 
   Future<Database> get database async {
     final current = _db;
     if (current != null) return current;
-    _db = await _openDb();
-    return _db!;
+    final inflight = _openingFuture;
+    if (inflight != null) return inflight;
+    final future = _openDb();
+    _openingFuture = future;
+    try {
+      final db = await future;
+      _db = db;
+      return db;
+    } finally {
+      if (identical(_openingFuture, future)) {
+        _openingFuture = null;
+      }
+    }
   }
 
   Future<Database> _openDb() async {
@@ -25,6 +37,15 @@ class DbHelper {
     return openDatabase(
       path,
       version: DbConstants.dbVersion,
+      onConfigure: (db) async {
+        // 开启 WAL 并发读写与 NORMAL 同步模式，显著降低扫描/写封面时的锁争用与 fsync 耗时。
+        // Android 上 PRAGMA journal_mode 会返回结果行，用 rawQuery 更稳妥。
+        try {
+          await db.rawQuery('PRAGMA journal_mode = WAL');
+          await db.execute('PRAGMA synchronous = NORMAL');
+          await db.execute('PRAGMA temp_store = MEMORY');
+        } catch (_) {}
+      },
       onCreate: (db, version) async {
         await db.execute('''
 CREATE TABLE ${DbConstants.tableSongs} (

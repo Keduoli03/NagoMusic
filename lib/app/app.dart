@@ -1,12 +1,15 @@
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_miuix/miuix.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 
 import '../components/layout/app_layout_host.dart';
 import 'router/app_page_route.dart';
 import 'router/app_router.dart';
 import 'state/settings_state.dart';
 import 'theme/app_accents.dart';
+import 'theme/app_glass.dart';
 import 'theme/app_page_transitions.dart';
 import 'theme/app_surfaces.dart';
 import 'theme/app_theme.dart';
@@ -47,11 +50,15 @@ class NagoMusicApp extends StatelessWidget {
     final cached = _themeCache[key];
     if (cached != null) return cached;
 
+    final generated = ColorScheme.fromSeed(
+      seedColor: seed,
+      brightness: brightness,
+    );
+    final seededScheme = AppAccents.isMonochrome(seed)
+        ? generated.copyWith(primary: seed)
+        : generated;
     final base = ThemeData(
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: seed,
-        brightness: brightness,
-      ),
+      colorScheme: seededScheme,
       useMaterial3: true,
       pageTransitionsTheme: _pageTransitions,
     );
@@ -142,9 +149,15 @@ class NagoMusicApp extends StatelessWidget {
                           systemNavigationBarDividerColor: Colors.transparent,
                           systemNavigationBarContrastEnforced: false,
                         );
-                        return AnnotatedRegion<SystemUiOverlayStyle>(
-                          value: overlay,
-                          child: child ?? const SizedBox.shrink(),
+                        return MiuixTheme(
+                          data: AppGlass.buildMiuixThemeData(theme),
+                          child: GlassTheme(
+                            data: const GlassThemeData.ios27(),
+                            child: AnnotatedRegion<SystemUiOverlayStyle>(
+                              value: overlay,
+                              child: child ?? const SizedBox.shrink(),
+                            ),
+                          ),
                         );
                       },
                     );

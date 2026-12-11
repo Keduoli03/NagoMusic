@@ -314,25 +314,31 @@ Future<Color?> averageImageColor(Uint8List bytes) async {
     targetWidth: 40,
     targetHeight: 40,
   );
-  final frame = await codec.getNextFrame();
-  final image = frame.image;
-  final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
-  if (data == null) return null;
-  final list = data.buffer.asUint8List();
-  int r = 0;
-  int g = 0;
-  int b = 0;
-  int count = 0;
-  for (var i = 0; i + 3 < list.length; i += 4) {
-    final a = list[i + 3];
-    if (a < 10) continue;
-    r += list[i];
-    g += list[i + 1];
-    b += list[i + 2];
-    count += 1;
+  ui.Image? image;
+  try {
+    final frame = await codec.getNextFrame();
+    image = frame.image;
+    final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+    if (data == null) return null;
+    final list = data.buffer.asUint8List();
+    int r = 0;
+    int g = 0;
+    int b = 0;
+    int count = 0;
+    for (var i = 0; i + 3 < list.length; i += 4) {
+      final a = list[i + 3];
+      if (a < 10) continue;
+      r += list[i];
+      g += list[i + 1];
+      b += list[i + 2];
+      count += 1;
+    }
+    if (count == 0) return null;
+    return Color.fromARGB(255, r ~/ count, g ~/ count, b ~/ count);
+  } finally {
+    image?.dispose();
+    codec.dispose();
   }
-  if (count == 0) return null;
-  return Color.fromARGB(255, r ~/ count, g ~/ count, b ~/ count);
 }
 
 /// Dominant color of a bundled asset image, for previews that want the aurora to

@@ -1,3 +1,4 @@
+import '../../app/theme/app_icon_size.dart';
 import 'package:flutter/material.dart';
 
 import '../../app/theme/app_colors.dart';
@@ -6,15 +7,8 @@ import '../../app/theme/app_radii.dart';
 import '../../app/theme/app_spacing.dart';
 import '../../app/theme/app_typography.dart';
 
-/// 紧凑搜索输入框，做成能直接塞进 [AppTopBar] 的 `titleWidget`。
-///
-/// 结构照搬 `flutter_template_local` 的 `SearchAppBar._SearchField`：
-/// **固定高度的 Container + Row + 无边框 TextField**，而不是给 TextField 配一套
-/// `InputDecoration`。原因是 `InputDecoration` 的 `prefixIcon` / `suffixIcon` 会
-/// 按 48x48 的触摸目标参与布局，图标和文字各自按自己的规则垂直居中，在矮框里
-/// 必然对不齐——顶栏里的返回箭头和框内的放大镜会差出几个像素。
-/// 自己搭 Row 之后 `crossAxisAlignment` 默认 center，图标、文字、清空按钮和外面
-/// 的返回箭头就都落在同一条中线上了。
+/// 紧凑搜索输入框，可直接放进 [AppTopBar] 的 `titleWidget`，与返回键、右侧操作
+/// 按钮严格中线对齐，采用干净的胶囊表面色，避免顶栏内出现割裂的玻璃描边。
 class AppSearchField extends StatefulWidget {
   const AppSearchField({
     super.key,
@@ -60,7 +54,6 @@ class _AppSearchFieldState extends State<AppSearchField> {
   }
 
   void _onTextChanged() {
-    // 只为了刷新清空按钮的显隐。
     if (mounted) setState(() {});
   }
 
@@ -74,17 +67,28 @@ class _AppSearchFieldState extends State<AppSearchField> {
   @override
   Widget build(BuildContext context) {
     final c = AppColors.of(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final hasText = widget.controller.text.isNotEmpty;
+    final fillColor = Color.alphaBlend(
+      c.text.withValues(alpha: isDark ? 0.14 : 0.085),
+      c.surface,
+    );
 
     return Container(
       height: widget.height,
-      // 自带右边距，免得每个调用方都要在外面包一层 Padding 给 actions 让位。
       margin: const EdgeInsets.only(right: AppSpacing.sm),
       padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
-      decoration: BoxDecoration(color: c.mediaBg, borderRadius: AppRadii.rPill),
+      decoration: BoxDecoration(
+        color: fillColor,
+        borderRadius: AppRadii.rPill,
+        border: Border.all(
+          color: c.text.withValues(alpha: isDark ? 0.08 : 0.06),
+          width: 0.5,
+        ),
+      ),
       child: Row(
         children: [
-          Icon(AppIcons.search, size: 18, color: c.muted),
+          Icon(AppIcons.search, size: AppIconSize.row, color: c.muted),
           AppSpacing.wGapSm,
           Expanded(
             child: TextField(
@@ -97,6 +101,8 @@ class _AppSearchFieldState extends State<AppSearchField> {
               style: AppTypography.body.on(c.text),
               decoration: InputDecoration(
                 isDense: true,
+                filled: false,
+                fillColor: Colors.transparent,
                 contentPadding: EdgeInsets.zero,
                 border: InputBorder.none,
                 enabledBorder: InputBorder.none,
@@ -112,7 +118,11 @@ class _AppSearchFieldState extends State<AppSearchField> {
               onTap: _clear,
               child: Padding(
                 padding: const EdgeInsets.only(left: AppSpacing.sm),
-                child: Icon(AppIcons.close, size: 16, color: c.muted),
+                child: Icon(
+                  AppIcons.close,
+                  size: AppIconSize.auxiliary,
+                  color: c.muted,
+                ),
               ),
             ),
         ],

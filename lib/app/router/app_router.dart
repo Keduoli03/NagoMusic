@@ -7,6 +7,7 @@ import '../../pages/player/player_page.dart';
 import '../../pages/player/lyrics/lyric_page.dart';
 import '../../pages/profile/profile_page.dart';
 import '../../pages/settings/gradient_settings_page.dart';
+import '../../pages/settings/lyrico_plugins_page.dart';
 import '../../pages/settings/lyrics_settings_page.dart';
 import '../../pages/settings/notification_settings_page.dart';
 import '../../pages/settings/app_appearance_settings_page.dart';
@@ -41,6 +42,7 @@ class AppRoutes {
   static const appAppearanceSettings = '/settings/app-appearance';
   static const gradientSettings = '/settings/gradient';
   static const lyricsSettings = '/settings/lyrics';
+  static const lyricoPlugins = '/settings/lyrico-plugins';
   static const notificationSettings = '/settings/notifications';
   static const playerSettings = '/settings/player';
   static const cacheSettings = '/settings/cache';
@@ -75,6 +77,7 @@ class AppRouter {
     AppRoutes.appAppearanceSettings: (_) => const AppAppearanceSettingsPage(),
     AppRoutes.gradientSettings: (_) => const GradientSettingsPage(),
     AppRoutes.lyricsSettings: (_) => const LyricsSettingsPage(),
+    AppRoutes.lyricoPlugins: (_) => const LyricoPluginsPage(),
     AppRoutes.notificationSettings: (_) => const NotificationSettingsPage(),
     AppRoutes.playerSettings: (_) => const PlayerSettingsPage(),
     AppRoutes.cacheSettings: (_) => const CacheSettingsPage(),

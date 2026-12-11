@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:signals_flutter/signals_flutter.dart' hide computed;
 
+import '../../app/router/app_router.dart';
+import '../../app/services/lyrico/lyrico_plugin_manager.dart';
+import '../../app/services/lyrico/lyrico_plugin_models.dart';
 import '../../app/services/lyrics/lyrics_service.dart';
 import '../../app/services/player/song_metadata_persister.dart';
 import '../../components/index.dart';
@@ -58,14 +61,20 @@ class _LyricsSettingsPageState extends State<LyricsSettingsPage>
         prefs.getBool(SongMetadataPersister.prefsOnlineCoverEnabled) ?? true;
     _preferWordByWord.value =
         prefs.getBool(LyricsService.prefsPreferWordByWord) ?? true;
-    await LyricsService.instance.refreshSettings();
+    await Future.wait([
+      LyricsService.instance.refreshSettings(),
+      LyricoPluginManager.instance.ensureLoaded(),
+    ]);
     _loading.value = false;
   }
 
   Future<void> _updateBool(String key, bool value) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(key, value);
-    await LyricsService.instance.refreshSettings();
+    await Future.wait([
+      LyricsService.instance.refreshSettings(),
+      LyricoPluginManager.instance.ensureLoaded(),
+    ]);
   }
 
   void _setMeizuLyrics(bool value) async {
@@ -147,9 +156,26 @@ class _LyricsSettingsPageState extends State<LyricsSettingsPage>
               AppSettingSection(
                 title: '在线匹配',
                 children: [
+                  ValueListenableBuilder<List<LyricoInstalledPlugin>>(
+                    valueListenable: LyricoPluginManager.instance.plugins,
+                    builder: (context, plugins, _) {
+                      final enabledCount = plugins
+                          .where((p) => p.enabled)
+                          .length;
+                      final valueText = plugins.isEmpty
+                          ? '未安装'
+                          : '已启用 $enabledCount/${plugins.length}';
+                      return AppSettingNavTile(
+                        title: 'Lyrico 搜索源插件',
+                        subtitle: '管理 QQ、网易云、酷狗等直连插件与订阅源',
+                        value: valueText,
+                        route: AppRoutes.lyricoPlugins,
+                      );
+                    },
+                  ),
                   AppSettingSwitchTile(
                     title: '在线匹配歌词',
-                    subtitle: '通过开发API获取歌词',
+                    subtitle: '通过已启用的 Lyrico 插件获取歌词',
                     value: _onlineLyrics.value,
                     onChanged: _setOnlineLyrics,
                   ),

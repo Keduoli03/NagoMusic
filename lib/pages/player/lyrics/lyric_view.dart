@@ -1,3 +1,4 @@
+import '../../../app/theme/app_icon_size.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_lyric/core/lyric_controller.dart';
 import 'package:flutter_lyric/core/lyric_style.dart';
@@ -508,9 +509,6 @@ class _PlayerLyricsViewState extends State<PlayerLyricsView> with SignalsMixin {
         final snap = lyrics.snapshotSignal.value;
         final isPlaying = player.isPlayingSignal.value;
         final model = lyrics.lyricModelSignal.value;
-        final selecting = lyrics.isSelectingSignal.value;
-        final centered = _selectionCentered.value;
-        final index = lyrics.selectedIndexSignal.value;
         if (dragSeek != _tapSeekEnabled) {
           _tapSeekEnabled = dragSeek;
           if (dragSeek) {
@@ -660,73 +658,83 @@ class _PlayerLyricsViewState extends State<PlayerLyricsView> with SignalsMixin {
                             controller: lyrics.controller,
                             style: style,
                           ),
-                          if (!dragLyrics || !selecting)
-                            const SizedBox.shrink()
-                          else
-                            Align(
-                              alignment: Alignment.center,
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 16,
-                                ),
-                                child: SizedBox(
-                                  height: 44,
-                                  child: () {
-                                    final m = model;
-                                    final showDetails =
-                                        index >= 0 && index < m.lines.length;
-                                    final timeText = showDetails
-                                        ? "${m.lines[index].start.inMinutes.toString().padLeft(2, '0')}:${(m.lines[index].start.inSeconds % 60).toString().padLeft(2, '0')}"
-                                        : '';
-                                    return Row(
-                                      children: [
-                                        if (showDetails)
-                                          Text(
-                                            timeText,
-                                            style: TextStyle(
-                                              color: activeColor,
-                                              fontSize: 15,
-                                              fontWeight: FontWeight.w500,
+                          if (dragLyrics)
+                            Watch.builder(
+                              builder: (context) {
+                                final selecting =
+                                    lyrics.isSelectingSignal.value;
+                                if (!selecting) return const SizedBox.shrink();
+                                final centered = _selectionCentered.value;
+                                final index = lyrics.selectedIndexSignal.value;
+                                return Align(
+                                  alignment: Alignment.center,
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 16,
+                                    ),
+                                    child: SizedBox(
+                                      height: 44,
+                                      child: () {
+                                        final m = model;
+                                        final showDetails =
+                                            index >= 0 &&
+                                            index < m.lines.length;
+                                        final timeText = showDetails
+                                            ? "${m.lines[index].start.inMinutes.toString().padLeft(2, '0')}:${(m.lines[index].start.inSeconds % 60).toString().padLeft(2, '0')}"
+                                            : '';
+                                        return Row(
+                                          children: [
+                                            if (showDetails)
+                                              Text(
+                                                timeText,
+                                                style: TextStyle(
+                                                  color: activeColor,
+                                                  fontSize: 15,
+                                                  fontWeight: FontWeight.w500,
+                                                ),
+                                              ),
+                                            if (showDetails)
+                                              const SizedBox(width: 8),
+                                            Expanded(
+                                              child: Container(
+                                                height: 1,
+                                                color: centered
+                                                    ? Colors.transparent
+                                                    : onSurface.withValues(
+                                                        alpha: 0.25,
+                                                      ),
+                                              ),
                                             ),
-                                          ),
-                                        if (showDetails)
-                                          const SizedBox(width: 8),
-                                        Expanded(
-                                          child: Container(
-                                            height: 1,
-                                            color: centered
-                                                ? Colors.transparent
-                                                : onSurface.withValues(
-                                                    alpha: 0.25,
-                                                  ),
-                                          ),
-                                        ),
-                                        if (showDetails)
-                                          const SizedBox(width: 8),
-                                        if (showDetails && dragSeek)
-                                          GestureDetector(
-                                            behavior: HitTestBehavior.opaque,
-                                            onTap: () {
-                                              if (index < 0 ||
-                                                  index >= m.lines.length) {
-                                                return;
-                                              }
-                                              final start =
-                                                  m.lines[index].start;
-                                              lyrics.controller.stopSelection();
-                                              player.seek(start);
-                                            },
-                                            child: Icon(
-                                              AppIcons.play,
-                                              size: 32,
-                                              color: activeColor,
-                                            ),
-                                          ),
-                                      ],
-                                    );
-                                  }(),
-                                ),
-                              ),
+                                            if (showDetails)
+                                              const SizedBox(width: 8),
+                                            if (showDetails && dragSeek)
+                                              GestureDetector(
+                                                behavior:
+                                                    HitTestBehavior.opaque,
+                                                onTap: () {
+                                                  if (index < 0 ||
+                                                      index >= m.lines.length) {
+                                                    return;
+                                                  }
+                                                  final start =
+                                                      m.lines[index].start;
+                                                  lyrics.controller
+                                                      .stopSelection();
+                                                  player.seek(start);
+                                                },
+                                                child: Icon(
+                                                  AppIcons.play,
+                                                  size: 32,
+                                                  color: activeColor,
+                                                ),
+                                              ),
+                                          ],
+                                        );
+                                      }(),
+                                    ),
+                                  ),
+                                );
+                              },
                             ),
                         ],
                       );
@@ -818,7 +826,7 @@ class _LyricsColorSettingTile extends StatelessWidget {
             child: color == null
                 ? Icon(
                     AppIcons.sparkle,
-                    size: 14,
+                    size: AppIconSize.auxiliary,
                     color: scheme.onSurfaceVariant,
                   )
                 : null,

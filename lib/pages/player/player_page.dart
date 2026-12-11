@@ -1,8 +1,10 @@
+import '../../components/common/state_icons.dart';
+import '../../app/theme/app_icon_size.dart';
+import '../../components/player/transport_icon.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_lyric/core/lyric_model.dart';
 import 'package:skeletonizer/skeletonizer.dart';
-import 'package:nagomusic/app/theme/app_icons.dart';
 import 'package:signals_flutter/signals_flutter.dart' hide computed;
 
 import '../../app/services/haptic_service.dart';
@@ -11,6 +13,8 @@ import '../../app/services/playlists_service.dart';
 import '../../app/services/player_service.dart';
 import '../../app/state/settings_state.dart';
 import '../../app/state/song_state.dart';
+import '../../app/theme/app_glass.dart';
+import '../../app/theme/tokens.dart';
 import '../../components/common/artwork_widget.dart';
 import '../../components/feedback/app_toast.dart';
 import 'lyrics/lyric_view.dart';
@@ -768,7 +772,10 @@ class _PosterMetaRow extends StatelessWidget {
         IconButton(
           visualDensity: const VisualDensity(horizontal: -4, vertical: -4),
           padding: EdgeInsets.zero,
-          constraints: const BoxConstraints.tightFor(width: 34, height: 34),
+          constraints: const BoxConstraints.tightFor(
+            width: AppIconSize.tapTarget,
+            height: AppIconSize.tapTarget,
+          ),
           icon: Icon(
             AppIcons.menu,
             color: scheme.onSurface.withValues(alpha: 0.72),
@@ -792,6 +799,7 @@ class _PosterFavoriteButton extends StatefulWidget {
 
 class _PosterFavoriteButtonState extends State<_PosterFavoriteButton> {
   final PlaylistsService _playlists = PlaylistsService.instance;
+  bool _favoriteReady = false;
   bool _isFavorite = false;
   bool _loading = false;
   String _favoriteName = PlaylistsService.favoritePlaylistName;
@@ -806,6 +814,7 @@ class _PosterFavoriteButtonState extends State<_PosterFavoriteButton> {
   void didUpdateWidget(covariant _PosterFavoriteButton oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.song?.id != widget.song?.id) {
+      _favoriteReady = false;
       _loadFavoriteState();
     }
   }
@@ -833,6 +842,7 @@ class _PosterFavoriteButtonState extends State<_PosterFavoriteButton> {
     if (!mounted || widget.song?.id != song.id) return;
     final name = (favorite?.name ?? '').trim();
     setState(() {
+      _favoriteReady = true;
       _isFavorite = favorite?.songIds.contains(song.id) ?? false;
       _loading = false;
       if (name.isNotEmpty) {
@@ -871,13 +881,16 @@ class _PosterFavoriteButtonState extends State<_PosterFavoriteButton> {
     return IconButton(
       visualDensity: const VisualDensity(horizontal: -4, vertical: -4),
       padding: EdgeInsets.zero,
-      constraints: const BoxConstraints.tightFor(width: 34, height: 34),
-      icon: Icon(
-        _isFavorite ? AppIconsFilled.heart : AppIcons.heart,
+      constraints: const BoxConstraints.tightFor(
+        width: AppIconSize.tapTarget,
+        height: AppIconSize.tapTarget,
+      ),
+      icon: FavoriteIcon(
+        selected: _isFavorite,
+        animate: _favoriteReady,
         color: _isFavorite
             ? Colors.deepOrangeAccent
             : Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.72),
-        size: 24,
       ),
       onPressed: widget.song == null || _loading ? null : _toggleFavorite,
     );
@@ -1000,31 +1013,39 @@ class _PosterControls extends StatelessWidget {
           mainAxisAlignment: MainAxisAlignment.spaceAround,
           children: [
             IconButton(
-              iconSize: 30,
+              iconSize: AppIconSize.navigation,
               color: iconColor,
-              icon: const Icon(AppIcons.repeat),
+              icon: Icon(switch (player.playbackModeSignal.value) {
+                PlaybackMode.shuffle => AppIcons.shuffle,
+                PlaybackMode.loop => AppIcons.repeat,
+                PlaybackMode.single => AppIcons.repeatOnce,
+              }),
               onPressed: player.cyclePlaybackMode,
             ),
             IconButton(
-              iconSize: 40,
+              iconSize: AppIconSize.skip,
               color: iconColor,
               icon: const Icon(AppIconsFilled.skipPrevious),
               onPressed: player.previous,
             ),
             IconButton(
-              iconSize: 44,
+              iconSize: AppIconSize.play,
               color: iconColor,
-              icon: Icon(playing ? AppIconsFilled.pause : AppIconsFilled.play),
+              icon: TransportIcon(
+                playing ? AppIconsFilled.pause : AppIconsFilled.play,
+                size: AppIconSize.play,
+                color: iconColor,
+              ),
               onPressed: player.togglePlayPause,
             ),
             IconButton(
-              iconSize: 40,
+              iconSize: AppIconSize.skip,
               color: iconColor,
               icon: const Icon(AppIconsFilled.skipNext),
               onPressed: player.next,
             ),
             IconButton(
-              iconSize: 30,
+              iconSize: AppIconSize.navigation,
               color: iconColor,
               icon: const Icon(AppIcons.moreVertical),
               onPressed: () => _showPosterSongDetailSheet(context, player),
@@ -1057,8 +1078,9 @@ class _PlayerArtwork extends StatelessWidget {
     return Watch.builder(
       builder: (context) {
         final song = songSignal.value;
+        final isPlaying = PlayerService.instance.isPlayingSignal.value;
         final spec = _ArtworkSpec.fromPreset(stylePreset, isTabletLayout);
-        final border = BorderRadius.circular(spec.borderRadius);
+        final border = BorderRadius.all(Radius.circular(spec.borderRadius));
         final maxSize = spec.maxSize;
         if (song == null) {
           return Padding(
@@ -1088,20 +1110,25 @@ class _PlayerArtwork extends StatelessWidget {
               final size = constraints.maxWidth;
               final boxSize = size < maxSize ? size : maxSize;
               return Center(
-                child: SizedBox(
-                  width: boxSize,
-                  height: boxSize,
-                  child: _ArtworkShadowContainer(
-                    border: border,
-                    child: ArtworkWidget(
-                      song: song,
-                      size: boxSize,
-                      borderRadius: 12,
-                      preferOriginal: true,
-                      keepPreviousUntilLoaded: true,
-                      placeholder: _ArtworkPlaceholder(
-                        border: border,
-                        label: song.title,
+                child: AnimatedScale(
+                  scale: isPlaying ? 1.0 : 0.94,
+                  duration: AppMotion.slow,
+                  curve: AppMotion.curve,
+                  child: SizedBox(
+                    width: boxSize,
+                    height: boxSize,
+                    child: _ArtworkShadowContainer(
+                      border: border,
+                      child: ArtworkWidget(
+                        song: song,
+                        size: boxSize,
+                        borderRadius: spec.borderRadius,
+                        preferOriginal: true,
+                        keepPreviousUntilLoaded: true,
+                        placeholder: _ArtworkPlaceholder(
+                          border: border,
+                          label: song.title,
+                        ),
                       ),
                     ),
                   ),
@@ -1137,8 +1164,8 @@ class _ArtworkSpec {
         );
       case PlayerStylePreset.classic:
         return _ArtworkSpec(
-          borderRadius: 12,
-          horizontalInset: 32,
+          borderRadius: AppRadii.cover,
+          horizontalInset: 28,
           maxSize: isTablet ? 320 : double.infinity,
         );
     }
@@ -1153,7 +1180,23 @@ class _ArtworkShadowContainer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ClipRRect(borderRadius: border, child: child);
+    final brightness = Theme.of(context).brightness;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: border,
+        boxShadow: AppGlass.coverShadow(brightness),
+      ),
+      child: LiquidGlassSurface(
+        borderRadius: border,
+        fillColor: Colors.transparent,
+        enableGlass: true,
+        enableBlur: false,
+        showShadow: false,
+        strongRim: true,
+        rimWidth: 1.0,
+        child: child,
+      ),
+    );
   }
 }
 

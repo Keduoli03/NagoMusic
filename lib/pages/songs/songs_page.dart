@@ -1,3 +1,4 @@
+import '../../app/theme/app_icon_size.dart';
 import 'dart:async';
 import 'dart:io';
 import 'package:nagomusic/app/theme/app_icons.dart';
@@ -331,6 +332,8 @@ class _SongsPageState extends State<SongsPage>
     });
   }
 
+  int _lastScrollIndex = -1;
+
   void _handleScroll() {
     final visibleAll = _visibleSongsAll.value;
     if (!_listController.hasClients || visibleAll.isEmpty) return;
@@ -342,6 +345,8 @@ class _SongsPageState extends State<SongsPage>
       _currentMaxCount = next > visibleAll.length ? visibleAll.length : next;
       _visibleSongs.value = visibleAll.take(_currentMaxCount).toList();
     }
+    if (index == _lastScrollIndex) return;
+    _lastScrollIndex = index;
     _scheduleRangePrefetch(
       index - 4,
       index + 14,
@@ -394,10 +399,35 @@ class _SongsPageState extends State<SongsPage>
       _artworkCoordinator.clearSong(updated.id, uri: updated.uri);
     }
 
+    final sortFieldsUnchanged =
+        old.title == updated.title &&
+        old.artist == updated.artist &&
+        old.album == updated.album &&
+        old.durationMs == updated.durationMs &&
+        old.tagsParsed == updated.tagsParsed;
+
     final next = List<SongEntity>.from(current);
     next[idx] = updated;
     _songs.value = next;
     _cachedSongs = next;
+
+    if (sortFieldsUnchanged) {
+      final all = _visibleSongsAll.value;
+      final allIdx = all.indexWhere((s) => s.id == updated.id);
+      if (allIdx >= 0) {
+        final nextAll = List<SongEntity>.from(all);
+        nextAll[allIdx] = updated;
+        _visibleSongsAll.value = nextAll;
+      }
+      final vis = _visibleSongs.value;
+      final visIdx = vis.indexWhere((s) => s.id == updated.id);
+      if (visIdx >= 0) {
+        final nextVis = List<SongEntity>.from(vis);
+        nextVis[visIdx] = updated;
+        _visibleSongs.value = nextVis;
+      }
+      return;
+    }
     unawaited(_updateVisibleSongs());
   }
 
@@ -1231,7 +1261,10 @@ class _SongsPageState extends State<SongsPage>
                                     curve: Curves.easeOut,
                                   );
                                 },
-                                child: const Icon(AppIcons.locate, size: 18),
+                                child: const Icon(
+                                  AppIcons.locate,
+                                  size: AppIconSize.row,
+                                ),
                               ),
                       ),
               ),

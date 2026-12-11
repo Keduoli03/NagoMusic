@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_miuix/miuix.dart';
 
-/// 设置类页面中的无边框文本输入行。
+/// 设置类页面中的 Miuix 文本输入行（基于 `MiuixTextField`）。
 class AppTextFieldTile extends StatelessWidget {
   final String label;
   final TextEditingController controller;
@@ -22,17 +23,16 @@ class AppTextFieldTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      child: TextField(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      child: MiuixTextField(
         controller: controller,
+        label: hintText != null && hintText!.isNotEmpty
+            ? '$label（$hintText）'
+            : label,
         enabled: enabled,
         obscureText: obscureText,
-        decoration: InputDecoration(
-          labelText: label,
-          hintText: hintText,
-          border: InputBorder.none,
-          suffixIcon: suffix,
-        ),
+        singleLine: true,
+        trailingIcon: suffix,
       ),
     );
   }

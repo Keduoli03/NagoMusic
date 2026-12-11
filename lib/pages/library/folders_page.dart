@@ -1,3 +1,4 @@
+import '../../app/theme/app_icon_size.dart';
 import 'package:flutter/material.dart';
 import 'package:nagomusic/app/theme/app_icons.dart';
 import 'package:path/path.dart' as p;
@@ -47,6 +48,18 @@ class _FoldersPageState extends State<FoldersPage> with SignalsMixin {
   @override
   void initState() {
     super.initState();
+    SongDao.libraryVersion.addListener(_handleLibraryChanged);
+    _load();
+  }
+
+  @override
+  void dispose() {
+    SongDao.libraryVersion.removeListener(_handleLibraryChanged);
+    super.dispose();
+  }
+
+  void _handleLibraryChanged() {
+    if (!mounted) return;
     _load();
   }
 
@@ -184,7 +197,7 @@ class _FolderTile extends StatelessWidget {
                       ),
                       child: Icon(
                         AppIcons.folder,
-                        size: 14,
+                        size: AppIconSize.auxiliary,
                         color: scheme.primary,
                       ),
                     ),

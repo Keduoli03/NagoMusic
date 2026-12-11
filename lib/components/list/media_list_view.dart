@@ -17,6 +17,7 @@ class MediaListView extends StatefulWidget {
   final Widget? floatingButton;
   final double bottomInset;
   final String Function(int index)? indexLabelBuilder;
+  final ScrollPhysics? physics;
 
   const MediaListView({
     super.key,
@@ -32,6 +33,7 @@ class MediaListView extends StatefulWidget {
     this.floatingButton,
     this.bottomInset = 0,
     this.indexLabelBuilder,
+    this.physics,
   });
 
   @override
@@ -39,33 +41,31 @@ class MediaListView extends StatefulWidget {
 }
 
 class _MediaListViewState extends State<MediaListView> {
-  String? _indexPreviewLetter;
-  bool _indexPreviewVisible = false;
+  final ValueNotifier<({String? letter, bool visible})> _indexPreview =
+      ValueNotifier((letter: null, visible: false));
   Timer? _indexPreviewTimer;
 
   @override
   void dispose() {
     _indexPreviewTimer?.cancel();
+    _indexPreview.dispose();
     super.dispose();
   }
 
   void _activateIndexPreview(String letter) {
     _indexPreviewTimer?.cancel();
-    final changed = _indexPreviewLetter != letter;
-    if (_indexPreviewVisible && !changed) return;
-    setState(() {
-      _indexPreviewLetter = letter;
-      _indexPreviewVisible = true;
-    });
+    final cur = _indexPreview.value;
+    if (cur.visible && cur.letter == letter) return;
+    _indexPreview.value = (letter: letter, visible: true);
   }
 
   void _scheduleHideIndexPreview() {
     _indexPreviewTimer?.cancel();
     _indexPreviewTimer = Timer(const Duration(milliseconds: 180), () {
       if (!mounted) return;
-      setState(() {
-        _indexPreviewVisible = false;
-      });
+      final cur = _indexPreview.value;
+      if (!cur.visible) return;
+      _indexPreview.value = (letter: cur.letter, visible: false);
     });
   }
 
@@ -88,6 +88,7 @@ class _MediaListViewState extends State<MediaListView> {
       children: [
         ListView.builder(
           controller: widget.controller,
+          physics: widget.physics,
           itemExtent: widget.itemExtent,
           padding: padding,
           itemCount: widget.itemCount,
@@ -99,19 +100,15 @@ class _MediaListViewState extends State<MediaListView> {
             top: 0,
             bottom: 0,
             child: IgnorePointer(
-              child: AnimatedOpacity(
-                opacity: _indexPreviewVisible && _indexPreviewLetter != null
-                    ? 1
-                    : 0,
-                duration: const Duration(milliseconds: 120),
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: _indexPreviewLetter == null
-                      ? const SizedBox.shrink()
-                      : IndexPreview(
-                          text: _indexPreviewLetter!,
-                          visible: _indexPreviewVisible,
-                        ),
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: ValueListenableBuilder<({String? letter, bool visible})>(
+                  valueListenable: _indexPreview,
+                  builder: (context, state, _) {
+                    final letter = state.letter;
+                    if (letter == null) return const SizedBox.shrink();
+                    return IndexPreview(text: letter, visible: state.visible);
+                  },
                 ),
               ),
             ),

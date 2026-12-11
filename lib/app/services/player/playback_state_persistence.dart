@@ -27,7 +27,7 @@ class PlaybackStatePersistence {
   static const String prefsWasPlayingKey = 'playback_was_playing_v1';
   static const String prefsSongIdKey = 'playback_song_id_v1';
 
-  static const Duration _playingPersistInterval = Duration(seconds: 1);
+  static const Duration _playingPersistInterval = Duration(seconds: 5);
   static const Duration _idlePersistDelay = Duration(milliseconds: 200);
 
   /// 正在恢复会话（恢复期间不落盘，避免把中间态写进去）。
@@ -46,6 +46,12 @@ class PlaybackStatePersistence {
   Timer? _persistTimer;
   Future<void>? _pendingWrite;
   DateTime _lastPersistTime = DateTime.fromMillisecondsSinceEpoch(0);
+  List<SongEntity>? _lastPersistedQueue;
+  int? _lastPersistedIndex;
+  String? _lastPersistedMode;
+  bool? _lastPersistedWasPlaying;
+  String? _lastPersistedSongId;
+  int? _lastPersistedPositionMs;
 
   PlaybackStatePersistence({
     required this.isRestoring,
@@ -103,6 +109,15 @@ class PlaybackStatePersistence {
     await persist();
   }
 
+  bool _isSameQueueSnapshot(List<SongEntity> current) {
+    final prev = _lastPersistedQueue;
+    if (prev == null || prev.length != current.length) return false;
+    for (var i = 0; i < current.length; i++) {
+      if (!identical(prev[i], current[i])) return false;
+    }
+    return true;
+  }
+
   Future<void> persist() async {
     _lastPersistTime = DateTime.now();
     final list = queue();
@@ -113,22 +128,60 @@ class PlaybackStatePersistence {
     }
     // Capture one session before any await: switching tracks during a write
     // must not pair the old position with the new song ID.
-    final serialized = jsonEncode(list.map((e) => e.toMap()).toList());
+    final queueChanged = !_isSameQueueSnapshot(list);
+    final String? serialized = queueChanged
+        ? jsonEncode(list.map((e) => e.toMap()).toList())
+        : null;
+    final queueSnapshot = queueChanged ? List<SongEntity>.of(list) : null;
     final positionMs = positionForPersistence().inMilliseconds;
     final modeName = mode().name;
     final wasPlaying = isPlaying();
     final songId = currentSongId();
+
+    final indexChanged = index != _lastPersistedIndex;
+    final positionChanged = positionMs != _lastPersistedPositionMs;
+    final modeChanged = modeName != _lastPersistedMode;
+    final wasPlayingChanged = wasPlaying != _lastPersistedWasPlaying;
+    final songIdChanged = songId != _lastPersistedSongId;
+
+    if (!queueChanged &&
+        !indexChanged &&
+        !positionChanged &&
+        !modeChanged &&
+        !wasPlayingChanged &&
+        !songIdChanged) {
+      return;
+    }
+
     await _serializeWrite(() async {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(prefsQueueKey, serialized);
-      await prefs.setInt(prefsIndexKey, index);
-      await prefs.setInt(prefsPositionKey, positionMs);
-      await prefs.setString(prefsModeKey, modeName);
-      await prefs.setBool(prefsWasPlayingKey, wasPlaying);
-      if (songId == null || songId.isEmpty) {
-        await prefs.remove(prefsSongIdKey);
-      } else {
-        await prefs.setString(prefsSongIdKey, songId);
+      if (serialized != null) {
+        await prefs.setString(prefsQueueKey, serialized);
+        _lastPersistedQueue = queueSnapshot;
+      }
+      if (indexChanged) {
+        await prefs.setInt(prefsIndexKey, index);
+        _lastPersistedIndex = index;
+      }
+      if (positionChanged) {
+        await prefs.setInt(prefsPositionKey, positionMs);
+        _lastPersistedPositionMs = positionMs;
+      }
+      if (modeChanged) {
+        await prefs.setString(prefsModeKey, modeName);
+        _lastPersistedMode = modeName;
+      }
+      if (wasPlayingChanged) {
+        await prefs.setBool(prefsWasPlayingKey, wasPlaying);
+        _lastPersistedWasPlaying = wasPlaying;
+      }
+      if (songIdChanged) {
+        if (songId == null || songId.isEmpty) {
+          await prefs.remove(prefsSongIdKey);
+        } else {
+          await prefs.setString(prefsSongIdKey, songId);
+        }
+        _lastPersistedSongId = songId;
       }
     });
   }
@@ -148,6 +201,12 @@ class PlaybackStatePersistence {
   }
 
   Future<void> clear() => _serializeWrite(() async {
+    _lastPersistedQueue = null;
+    _lastPersistedIndex = null;
+    _lastPersistedMode = null;
+    _lastPersistedWasPlaying = null;
+    _lastPersistedSongId = null;
+    _lastPersistedPositionMs = null;
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(prefsQueueKey);
     await prefs.remove(prefsIndexKey);

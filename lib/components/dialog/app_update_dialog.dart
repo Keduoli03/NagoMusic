@@ -1,3 +1,4 @@
+import '../../app/theme/app_icon_size.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -179,7 +180,7 @@ class _UpdateAvailableDialog extends StatelessWidget {
                     padding: const EdgeInsets.symmetric(horizontal: 8),
                     child: Icon(
                       AppIcons.arrowRight,
-                      size: 18,
+                      size: AppIconSize.row,
                       color: scheme.onSurfaceVariant,
                     ),
                   ),
@@ -232,7 +233,7 @@ class _UpdateAvailableDialog extends StatelessWidget {
                         info.releaseUrl ?? AppUpdateService.releasePageUrl,
                       );
                     },
-                    icon: const Icon(AppIcons.download, size: 18),
+                    icon: const Icon(AppIcons.download, size: AppIconSize.row),
                     label: const Text('前往下载'),
                   ),
                 ],

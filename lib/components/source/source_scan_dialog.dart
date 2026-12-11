@@ -1,3 +1,4 @@
+import '../../app/theme/app_icon_size.dart';
 import 'package:flutter/material.dart';
 import 'package:nagomusic/app/theme/app_icons.dart';
 
@@ -92,7 +93,7 @@ class SourceScanDialog extends StatelessWidget {
                       ),
                       icon: Icon(
                         AppIcons.close,
-                        size: 18,
+                        size: AppIconSize.row,
                         color: scheme.onSurfaceVariant,
                       ),
                     ),

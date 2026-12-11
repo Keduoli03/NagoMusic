@@ -1,3 +1,4 @@
+import '../../app/theme/app_icon_size.dart';
 import 'package:bili_api/bili_api.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -317,7 +318,11 @@ class BiliAccountChip extends StatelessWidget {
                     ? null
                     : NetworkImage(account.face),
                 child: account.face.isEmpty
-                    ? Icon(AppIcons.person, size: 18, color: scheme.primary)
+                    ? Icon(
+                        AppIcons.person,
+                        size: AppIconSize.row,
+                        color: scheme.primary,
+                      )
                     : null,
               ),
               const SizedBox(width: 9),

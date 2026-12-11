@@ -275,7 +275,7 @@ class BiliCollectionService {
       return;
     }
     if (_progressTimer?.isActive ?? false) return;
-    _progressTimer = Timer(const Duration(seconds: 1), _flushPendingProgress);
+    _progressTimer = Timer(const Duration(seconds: 10), _flushPendingProgress);
   }
 
   void _flushPendingProgress() {

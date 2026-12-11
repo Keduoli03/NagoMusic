@@ -1,3 +1,4 @@
+import '../../app/theme/app_icon_size.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:signals_flutter/signals_flutter.dart' hide computed;
@@ -540,7 +541,7 @@ class _CacheSettingsPageState extends State<CacheSettingsPage>
           // 大小紧跟标题（gapXs），不要拉开——中间空一截会让人以为是两块无关信息。
           Row(
             children: [
-              Icon(section.icon, size: 20, color: c.text),
+              Icon(section.icon, size: AppIconSize.row, color: c.text),
               AppSpacing.wGapSm,
               Expanded(
                 child: Text(

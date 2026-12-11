@@ -11,12 +11,27 @@ class ParsedLyricLine {
 }
 
 class LyricsParser {
-  static bool _hasHan(String text) => RegExp(r'[\u4E00-\u9FFF]').hasMatch(text);
-  static bool _hasKana(String text) =>
-      RegExp(r'[\u3040-\u30FF]').hasMatch(text);
-  static bool _hasHangul(String text) =>
-      RegExp(r'[\uAC00-\uD7AF]').hasMatch(text);
-  static bool _hasLatin(String text) => RegExp(r'[A-Za-z]').hasMatch(text);
+  static final RegExp _hanBasic = RegExp(r'[\u4E00-\u9FFF]');
+  static final RegExp _kanaBasic = RegExp(r'[\u3040-\u30FF]');
+  static final RegExp _hangulBasic = RegExp(r'[\uAC00-\uD7AF]');
+  static final RegExp _latinBasic = RegExp(r'[A-Za-z]');
+  static final RegExp _typographicSpaceReg = RegExp(
+    r'[\u00A0\u1680\u2000-\u200B\u202F\u205F\u2060\u3000]',
+  );
+  static final RegExp _multiSpaceReg = RegExp(r'\s{2,}');
+  static final RegExp _lineBreakReg = RegExp(r'\r?\n');
+  static final RegExp _lrcTimeReg = RegExp(
+    r'\[(\d{1,4}):(\d{2})(?:\.(\d{1,3}))?\]',
+  );
+  static final RegExp _lrcMetaTagReg = RegExp(
+    r'^\[(ti|ar|al|by|offset):',
+    caseSensitive: false,
+  );
+
+  static bool _hasHan(String text) => _hanBasic.hasMatch(text);
+  static bool _hasKana(String text) => _kanaBasic.hasMatch(text);
+  static bool _hasHangul(String text) => _hangulBasic.hasMatch(text);
+  static bool _hasLatin(String text) => _latinBasic.hasMatch(text);
 
   static bool _isHanOnly(String text) {
     if (!_hasHan(text)) return false;
@@ -159,15 +174,14 @@ class LyricsParser {
       // inline original/translation separator. Several of them are visually
       // indistinguishable from U+2009, so accepting only one code point makes
       // the translation silently become part of the main lyric text.
-      final typographicSpaces = RegExp(
-        r'[\u00A0\u1680\u2000-\u200B\u202F\u205F\u2060\u3000]',
-      ).allMatches(fullText).toList();
+      final typographicSpaces = _typographicSpaceReg
+          .allMatches(fullText)
+          .toList();
       int splitIdx = -1;
       if (typographicSpaces.isNotEmpty) {
         splitIdx = typographicSpaces.last.start;
       } else {
-        final multiSpaceReg = RegExp(r'\s{2,}');
-        final all = multiSpaceReg.allMatches(fullText).toList();
+        final all = _multiSpaceReg.allMatches(fullText).toList();
         if (all.isNotEmpty) {
           splitIdx = all.last.start;
         } else {
@@ -180,15 +194,14 @@ class LyricsParser {
       if (splitIdx >= 0) {
         final left = fullText.substring(0, splitIdx).trim();
         final right = fullText.substring(splitIdx + 1).trim();
-        final han = RegExp(r'[\u4E00-\u9FFF]');
-        final kana = RegExp(r'[\u3040-\u30FF]');
-        final latin = RegExp(r'[A-Za-z]');
         final leftOnlyHan =
-            han.hasMatch(left) && !kana.hasMatch(left) && !latin.hasMatch(left);
+            _hanBasic.hasMatch(left) &&
+            !_kanaBasic.hasMatch(left) &&
+            !_latinBasic.hasMatch(left);
         final rightOnlyHan =
-            han.hasMatch(right) &&
-            !kana.hasMatch(right) &&
-            !latin.hasMatch(right);
+            _hanBasic.hasMatch(right) &&
+            !_kanaBasic.hasMatch(right) &&
+            !_latinBasic.hasMatch(right);
         if (leftOnlyHan && rightOnlyHan) {
           mainText = fullText;
           transText = null;
@@ -249,17 +262,14 @@ class LyricsParser {
 
   static List<ParsedLyricLine> parseLrc(String lrc) {
     final lines = <ParsedLyricLine>[];
-    final rawLines = lrc
-        .split(RegExp(r'\r?\n'))
-        .where((e) => e.trim().isNotEmpty);
-    final timeReg = RegExp(r'\[(\d{1,4}):(\d{2})(?:\.(\d{1,3}))?\]');
+    final rawLines = lrc.split(_lineBreakReg).where((e) => e.trim().isNotEmpty);
 
     for (final raw in rawLines) {
-      if (RegExp(r'^\[(ti|ar|al|by|offset):').hasMatch(raw.toLowerCase())) {
+      if (_lrcMetaTagReg.hasMatch(raw)) {
         continue;
       }
-      final matches = timeReg.allMatches(raw).toList();
-      final fullText = raw.replaceAll(timeReg, '').trim();
+      final matches = _lrcTimeReg.allMatches(raw).toList();
+      final fullText = raw.replaceAll(_lrcTimeReg, '').trim();
 
       if (fullText.startsWith('/*') ||
           fullText.startsWith('//') ||

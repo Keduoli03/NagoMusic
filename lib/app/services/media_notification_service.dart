@@ -70,12 +70,21 @@ class _NagoAudioHandler extends BaseAudioHandler
   final PlayerService player;
   static const String _actionCloseApp = 'close_app';
   static const String _actionFavorite = 'favorite';
+  static const int _queueWindowRadius = 25;
+  static const int _queueWindowLimit = 60;
+  static const int _positionDriftThresholdMs = 1500;
+
   String? _currentLyricLine;
   String? _lastSongId;
   bool _isFavorite = false;
-  String? _lastQueueKey;
+  List<SongEntity>? _lastQueueRef;
+  int _queueWindowStart = 0;
+  int _queueWindowEnd = 0;
   String? _lastMediaItemKey;
   String? _lastPlaybackStateKey;
+  int _lastReportedPositionMs = 0;
+  DateTime _lastReportedTime = DateTime.fromMillisecondsSinceEpoch(0);
+  bool _lastReportedPlaying = false;
   bool _supportsCustomActions = true;
 
   _NagoAudioHandler(this.player) {
@@ -196,7 +205,10 @@ class _NagoAudioHandler extends BaseAudioHandler
       updatePosition: snap.position,
       bufferedPosition: snap.bufferedPosition,
       speed: 1.0,
-      queueIndex: snap.index >= 0 ? snap.index : null,
+      queueIndex:
+          snap.index >= _queueWindowStart && snap.index < _queueWindowEnd
+          ? snap.index - _queueWindowStart
+          : (snap.index >= 0 ? 0 : null),
     );
   }
 
@@ -218,10 +230,29 @@ class _NagoAudioHandler extends BaseAudioHandler
   }
 
   void _syncQueue(PlaybackSnapshot snap) {
-    final queueKey = snap.queue.map((song) => song.id).join('|');
-    if (queueKey == _lastQueueKey) return;
-    _lastQueueKey = queueKey;
-    queue.add(snap.queue.map(_itemFromSong).toList());
+    final full = snap.queue;
+    final len = full.length;
+    final center = snap.index.clamp(0, len > 0 ? len - 1 : 0);
+
+    final sameList = identical(full, _lastQueueRef);
+    final withinWindow = len <= _queueWindowLimit
+        ? (_queueWindowStart == 0 && _queueWindowEnd == len)
+        : (center >= _queueWindowStart + 5 && center < _queueWindowEnd - 5) ||
+              (_queueWindowStart == 0 && center < _queueWindowEnd - 5) ||
+              (_queueWindowEnd == len && center >= _queueWindowStart + 5);
+
+    if (sameList && withinWindow) return;
+
+    _lastQueueRef = full;
+    if (len <= _queueWindowLimit) {
+      _queueWindowStart = 0;
+      _queueWindowEnd = len;
+    } else {
+      _queueWindowStart = (center - _queueWindowRadius).clamp(0, len);
+      _queueWindowEnd = (center + _queueWindowRadius + 1).clamp(0, len);
+    }
+    final slice = full.sublist(_queueWindowStart, _queueWindowEnd);
+    queue.add(slice.map(_itemFromSong).toList(growable: false));
   }
 
   void _syncMediaItem() {
@@ -249,8 +280,6 @@ class _NagoAudioHandler extends BaseAudioHandler
       snap.index,
       snap.isPlaying,
       next.processingState.name,
-      snap.position.inMilliseconds,
-      snap.bufferedPosition.inMilliseconds,
       snap.duration?.inMilliseconds ?? -1,
       _isFavorite,
       MediaNotificationSettings.showLyrics.value,
@@ -259,8 +288,21 @@ class _NagoAudioHandler extends BaseAudioHandler
       MediaNotificationSettings.showFavoriteAction.value,
       _supportsCustomActions,
     ].join('|');
-    if (stateKey == _lastPlaybackStateKey) return;
+    final now = DateTime.now();
+    final posMs = snap.position.inMilliseconds;
+    if (stateKey == _lastPlaybackStateKey) {
+      final elapsedMs = now.difference(_lastReportedTime).inMilliseconds;
+      final expectedMs = _lastReportedPlaying
+          ? _lastReportedPositionMs + elapsedMs
+          : _lastReportedPositionMs;
+      if ((posMs - expectedMs).abs() < _positionDriftThresholdMs) {
+        return;
+      }
+    }
     _lastPlaybackStateKey = stateKey;
+    _lastReportedPositionMs = posMs;
+    _lastReportedTime = now;
+    _lastReportedPlaying = snap.isPlaying;
     playbackState.add(next);
   }
 
@@ -318,8 +360,9 @@ class _NagoAudioHandler extends BaseAudioHandler
 
   @override
   Future<void> skipToQueueItem(int index) {
-    _debugLog('skipToQueueItem action index=$index');
-    return player.skipToIndex(index);
+    final targetIndex = _queueWindowStart + index;
+    _debugLog('skipToQueueItem action index=$targetIndex');
+    return player.skipToIndex(targetIndex);
   }
 
   @override

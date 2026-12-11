@@ -1,3 +1,4 @@
+import '../../app/theme/app_icon_size.dart';
 import 'package:bili_api/bili_api.dart';
 import 'package:flutter/material.dart';
 import 'package:signals/signals.dart';
@@ -387,7 +388,11 @@ class _BiliPageState extends State<BiliPage> {
         color: scheme.primary.withValues(alpha: 0.10),
         borderRadius: BorderRadius.circular(AppRadii.chip),
       ),
-      child: Icon(AppIcons.folderFavorite, size: 20, color: scheme.primary),
+      child: Icon(
+        AppIcons.folderFavorite,
+        size: AppIconSize.row,
+        color: scheme.primary,
+      ),
     );
   }
 

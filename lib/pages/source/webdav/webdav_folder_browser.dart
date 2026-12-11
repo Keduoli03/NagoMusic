@@ -41,11 +41,25 @@ class _WebDavFolderBrowserState extends State<WebDavFolderBrowser>
   @override
   void initState() {
     super.initState();
+    SongDao.libraryVersion.addListener(_handleLibraryChanged);
     _loadFolders();
   }
 
-  Future<void> _loadFolders() async {
-    _isLoading.value = true;
+  @override
+  void dispose() {
+    SongDao.libraryVersion.removeListener(_handleLibraryChanged);
+    super.dispose();
+  }
+
+  void _handleLibraryChanged() {
+    if (!mounted) return;
+    _loadFolders(showLoading: false);
+  }
+
+  Future<void> _loadFolders({bool showLoading = true}) async {
+    if (showLoading) {
+      _isLoading.value = true;
+    }
     final songs = await _songDao.fetchAll(sourceId: widget.sourceId);
     final blockedKey = 'blocked_folders_${widget.sourceId}';
     final blocked = await BlockListService.instance.load(blockedKey);

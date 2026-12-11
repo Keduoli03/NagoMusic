@@ -6,10 +6,14 @@ import 'package:nagomusic/app/theme/app_colors.dart';
 import 'package:nagomusic/app/theme/app_theme.dart';
 
 ThemeData _theme(Brightness brightness, {Color? seed}) {
-  final source = ColorScheme.fromSeed(
-    seedColor: seed ?? AppAccents.fallback.forBrightness(brightness),
+  final resolvedSeed = seed ?? AppAccents.fallback.forBrightness(brightness);
+  final generated = ColorScheme.fromSeed(
+    seedColor: resolvedSeed,
     brightness: brightness,
   );
+  final source = AppAccents.isMonochrome(resolvedSeed)
+      ? generated.copyWith(primary: resolvedSeed)
+      : generated;
   return buildAppTheme(
     ThemeData(colorScheme: source, useMaterial3: true),
     source,
@@ -42,18 +46,25 @@ void main() {
     expect(theme.colorScheme.outline, c.line);
   });
 
-  test('页面底色不再是纯白，而是往强调色偏了一点', () {
-    // 博客那套取色方案的核心：bg = mix(#FAFAFA, accent, 5%)。
-    // 纯白底会让彩色控件像浮在死白纸上，也让液态玻璃彻底看不见。
-    final theme = _theme(Brightness.light);
+  test('默认墨白极简主题保持纯净灰阶，且强调色黑白反转', () {
+    final lightTheme = _theme(Brightness.light);
+    final darkTheme = _theme(Brightness.dark);
+
+    expect(lightTheme.scaffoldBackgroundColor, AppColors.light.bg);
+    expect(lightTheme.colorScheme.surface, Colors.white);
+    expect(lightTheme.colorScheme.primary, AppAccents.inkWhite.light);
+    expect(darkTheme.scaffoldBackgroundColor, AppColors.dark.bg);
+    expect(darkTheme.colorScheme.primary, AppAccents.inkWhite.dark);
+  });
+
+  test('选择彩色强调色时页面底色不再是纯白，而是往强调色偏了一点', () {
+    final theme = _theme(Brightness.light, seed: const Color(0xFFF55555));
     final bg = theme.scaffoldBackgroundColor;
 
     expect(bg, isNot(Colors.white));
-    // 只偏 5%，仍然必须是「很白的白」，不能变成有颜色的底。
     expect(bg.r, greaterThan(0.9));
     expect(bg.g, greaterThan(0.9));
     expect(bg.b, greaterThan(0.9));
-    // 卡片仍然是纯白，靠它和 bg 的差拉开层次。
     expect(theme.colorScheme.surface, Colors.white);
   });
 
@@ -88,8 +99,9 @@ void main() {
   });
 
   group('AppAccents', () {
-    test('预设有 17 档，且亮暗值互不相同', () {
-      expect(AppAccents.presets, hasLength(17));
+    test('预设有 18 档（首档为墨白极简），且亮暗值互不相同', () {
+      expect(AppAccents.presets, hasLength(18));
+      expect(AppAccents.presets.first, AppAccents.inkWhite);
       for (final accent in AppAccents.presets) {
         expect(
           accent.light,

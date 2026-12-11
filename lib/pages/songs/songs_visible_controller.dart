@@ -117,32 +117,31 @@ Future<List<SongEntity>> _buildVisibleSongsAsync({
   required bool ascending,
   Map<String, int> playCounts = const {},
 }) async {
-  final payload = <String, dynamic>{
-    'songs': songs.map((e) => e.toMap()).toList(),
-    'sourceFilter': sourceFilter,
-    'sortKey': sortKey,
-    'ascending': ascending,
-    'playCounts': playCounts,
-  };
-  final result = await compute(_buildVisibleSongsIsolate, payload);
-  return result
-      .map((e) => SongEntity.fromMap((e as Map).cast<String, dynamic>()))
-      .toList();
+  // SongEntity 全由不可变基础类型组成，可直接跨 Isolate 传递，省掉 4 次全库 toMap/fromMap。
+  return compute(_buildVisibleSongsIsolate, (
+    songs: songs,
+    sourceFilter: sourceFilter,
+    sortKey: sortKey,
+    ascending: ascending,
+    playCounts: playCounts,
+  ));
 }
 
-List<Map<String, dynamic>> _buildVisibleSongsIsolate(
-  Map<String, dynamic> args,
+List<SongEntity> _buildVisibleSongsIsolate(
+  ({
+    List<SongEntity> songs,
+    String sourceFilter,
+    String sortKey,
+    bool ascending,
+    Map<String, int> playCounts,
+  })
+  args,
 ) {
-  final sourceFilter = (args['sourceFilter'] as String?) ?? 'all';
-  final sortKey = (args['sortKey'] as String?) ?? 'title';
-  final ascending = (args['ascending'] as bool?) ?? true;
-  final playCounts = ((args['playCounts'] as Map?) ?? const {}).map(
-    (key, value) => MapEntry(key.toString(), (value as num).toInt()),
-  );
-  final rawSongs = (args['songs'] as List).cast<Map>();
-  final songs = rawSongs
-      .map((e) => SongEntity.fromMap(e.cast<String, dynamic>()))
-      .toList();
+  final sourceFilter = args.sourceFilter;
+  final sortKey = args.sortKey;
+  final ascending = args.ascending;
+  final playCounts = args.playCounts;
+  final songs = args.songs;
 
   List<SongEntity> list;
   if (sourceFilter == 'local') {
@@ -273,5 +272,5 @@ List<Map<String, dynamic>> _buildVisibleSongsIsolate(
     }
   }
 
-  return list.map((e) => e.toMap()).toList();
+  return list;
 }

@@ -36,6 +36,17 @@ class TagProbeService {
   final AudioCacheService _audioCache = AudioCacheService.instance;
   final List<ProbeHandler> _probeHandlers = [ProgressiveHeadHandler()];
   Future<Directory>? _supportDirectoryFuture;
+  final Dio _dio = Dio(
+    BaseOptions(
+      followRedirects: false,
+      receiveTimeout: const Duration(seconds: 20),
+      sendTimeout: const Duration(seconds: 20),
+      connectTimeout: const Duration(seconds: 15),
+      validateStatus: (code) => code != null && code >= 200 && code < 500,
+    ),
+  );
+  static const int _maxProbeCacheBytes = 80 * 1024 * 1024;
+  int _probeWritesSinceEvict = 0;
 
   static final Map<String, Future<TagProbeResult?>> _inflight = {};
   static final Map<String, Future<File?>> _remoteFileInflight = {};
@@ -255,7 +266,7 @@ class TagProbeService {
     Map<String, String>? headers,
     required bool includeArtwork,
   }) async {
-    const steps = <int>[2 * 1024 * 1024, 4 * 1024 * 1024, 8 * 1024 * 1024];
+    const steps = <int>[512 * 1024, 2 * 1024 * 1024, 4 * 1024 * 1024];
 
     final totalBytes = await _remoteTotalBytes(uri, headers: headers);
     if (p.extension(uri.path).toLowerCase() == '.wav') {
@@ -312,23 +323,38 @@ class TagProbeService {
       best = normalized;
     }
 
-    final tail = await _downloadTailCached(
-      uri,
-      headers: headers,
-      maxBytes: 2 * 1024 * 1024,
-    );
-    if (tail != null) {
-      final parsed = await _probeFromFile(tail, includeArtwork: includeArtwork);
-      if (parsed != null) {
-        final normalized = await _normalizeRemoteResult(
-          uri: uri,
-          file: tail,
-          totalBytes: totalBytes,
-          parsed: parsed,
+    // Only fetch a 2 MB tail if we still lack basic tags or artwork on formats
+    // that store tags at the end of the file (e.g. MP3 ID3v1/APE, M4A/MP4 moov).
+    final extLower = p.extension(uri.path).toLowerCase();
+    final mayHaveTailTags =
+        extLower.isEmpty ||
+        extLower == '.mp3' ||
+        extLower == '.m4a' ||
+        extLower == '.mp4' ||
+        extLower == '.aac' ||
+        extLower == '.alac';
+    if (best == null || mayHaveTailTags) {
+      final tail = await _downloadTailCached(
+        uri,
+        headers: headers,
+        maxBytes: 2 * 1024 * 1024,
+      );
+      if (tail != null) {
+        final parsed = await _probeFromFile(
+          tail,
+          includeArtwork: includeArtwork,
         );
-        if (!includeArtwork) return normalized;
-        if ((normalized.artwork?.isNotEmpty ?? false)) return normalized;
-        best = best ?? normalized;
+        if (parsed != null) {
+          final normalized = await _normalizeRemoteResult(
+            uri: uri,
+            file: tail,
+            totalBytes: totalBytes,
+            parsed: parsed,
+          );
+          if (!includeArtwork) return normalized;
+          if ((normalized.artwork?.isNotEmpty ?? false)) return normalized;
+          best = best ?? normalized;
+        }
       }
     }
 
@@ -431,17 +457,6 @@ class TagProbeService {
     Uri uri, {
     Map<String, String>? headers,
   }) async {
-    final dio = Dio(
-      BaseOptions(
-        followRedirects: false,
-        receiveTimeout: const Duration(seconds: 10),
-        sendTimeout: const Duration(seconds: 10),
-        connectTimeout: const Duration(seconds: 10),
-        headers: headers,
-        validateStatus: (code) => code != null && code >= 200 && code < 500,
-      ),
-    );
-
     int? fromHeaders(Headers h) {
       final contentRange = h.value('content-range');
       if (contentRange != null && contentRange.isNotEmpty) {
@@ -462,10 +477,12 @@ class TagProbeService {
 
     try {
       final res = await HttpUtils.fetchWithManualRedirect<void>(
-        dio,
+        _dio,
         uri,
         options: Options(
           method: 'HEAD',
+          receiveTimeout: const Duration(seconds: 10),
+          sendTimeout: const Duration(seconds: 10),
           headers: {...?headers, 'Accept-Encoding': 'identity'},
         ),
       );
@@ -481,12 +498,14 @@ class TagProbeService {
     } catch (_) {}
 
     try {
-      final res = await HttpUtils.fetchWithManualRedirect<void>(
-        dio,
+      final res = await HttpUtils.fetchWithManualRedirect<ResponseBody>(
+        _dio,
         uri,
         options: Options(
           method: 'GET',
           responseType: ResponseType.stream,
+          receiveTimeout: const Duration(seconds: 10),
+          sendTimeout: const Duration(seconds: 10),
           headers: {
             ...?headers,
             'Range': 'bytes=0-0',
@@ -494,6 +513,9 @@ class TagProbeService {
           },
         ),
       );
+      try {
+        await res.data?.stream.drain<void>();
+      } catch (_) {}
       final status = res.statusCode ?? 0;
       if (status >= 200 && status < 400) {
         final total = fromHeaders(res.headers);
@@ -852,18 +874,6 @@ class TagProbeService {
 
       if (currentSize >= maxBytes) return out;
 
-      final dio = Dio(
-        BaseOptions(
-          responseType: ResponseType.stream,
-          followRedirects: false,
-          receiveTimeout: const Duration(seconds: 20),
-          sendTimeout: const Duration(seconds: 20),
-          connectTimeout: const Duration(seconds: 15),
-          headers: headers,
-          validateStatus: (code) => code != null && code >= 200 && code < 500,
-        ),
-      );
-
       final start = currentSize < 0 ? 0 : currentSize;
       final end = maxBytes - 1;
       final range = 'bytes=$start-$end';
@@ -871,7 +881,7 @@ class TagProbeService {
       Response<ResponseBody> res;
       try {
         res = await HttpUtils.fetchWithManualRedirect<ResponseBody>(
-          dio,
+          _dio,
           uri,
           cancelToken: cancelToken,
           options: Options(
@@ -963,10 +973,43 @@ class TagProbeService {
 
       final sizeNow = await out.length();
       if (sizeNow <= 0) return null;
+      _probeWritesSinceEvict++;
+      if (_probeWritesSinceEvict >= 20) {
+        _probeWritesSinceEvict = 0;
+        unawaited(_evictProbeCacheIfNeeded(cacheDir));
+      }
       return out;
     } catch (_) {
       return null;
     }
+  }
+
+  Future<void> _evictProbeCacheIfNeeded(Directory cacheDir) async {
+    try {
+      if (!await cacheDir.exists()) return;
+      final entries = <({File file, int size, DateTime modified})>[];
+      var total = 0;
+      await for (final entity in cacheDir.list(
+        recursive: false,
+        followLinks: false,
+      )) {
+        if (entity is! File) continue;
+        if (entity.path.endsWith('.part')) continue;
+        final stat = await entity.stat();
+        if (stat.size <= 0) continue;
+        entries.add((file: entity, size: stat.size, modified: stat.modified));
+        total += stat.size;
+      }
+      if (total <= _maxProbeCacheBytes) return;
+      entries.sort((a, b) => a.modified.compareTo(b.modified));
+      for (final entry in entries) {
+        if (total <= _maxProbeCacheBytes) break;
+        try {
+          await entry.file.delete();
+          total -= entry.size;
+        } catch (_) {}
+      }
+    } catch (_) {}
   }
 
   Future<File?> _downloadTailCached(
@@ -1017,23 +1060,11 @@ class TagProbeService {
       );
       final tmp = File('${out.path}.part');
 
-      final dio = Dio(
-        BaseOptions(
-          responseType: ResponseType.stream,
-          followRedirects: false,
-          receiveTimeout: const Duration(seconds: 20),
-          sendTimeout: const Duration(seconds: 20),
-          connectTimeout: const Duration(seconds: 15),
-          headers: headers,
-          validateStatus: (code) => code != null && code >= 200 && code < 500,
-        ),
-      );
-
       final cancelToken = CancelToken();
       Response<ResponseBody> res;
       try {
         res = await HttpUtils.fetchWithManualRedirect<ResponseBody>(
-          dio,
+          _dio,
           uri,
           cancelToken: cancelToken,
           options: Options(

@@ -1,3 +1,4 @@
+import '../../app/theme/app_icon_size.dart';
 import 'package:flutter/material.dart';
 import 'package:nagomusic/app/theme/app_icons.dart';
 
@@ -116,7 +117,7 @@ class _SortSheetState extends State<SortSheet> {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: 18, color: color),
+              Icon(icon, size: AppIconSize.row, color: color),
               const SizedBox(width: 8),
               Text(
                 label,

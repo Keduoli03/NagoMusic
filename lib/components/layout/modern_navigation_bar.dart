@@ -1,3 +1,4 @@
+import '../../app/theme/app_icon_size.dart';
 import 'package:flutter/material.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 
@@ -75,10 +76,7 @@ class ModernNavigationBar extends StatelessWidget {
   final int currentIndex;
   final ValueChanged<int> onTap;
 
-  /// 迷你播放器是否由这条底栏承载。
-  ///
-  /// 玻璃模式下播放器是底栏的 `bottomAccessory` —— 它要跟着底栏一起收起、
-  /// 滑到 Tab 圆圈旁边去，所以必须长在底栏里面，不能是外面单独浮的一层。
+  /// 迷你播放器是否由这条液态玻璃底栏承载（下滑时随底栏收进同一行）。
   final bool showMiniPlayer;
 
   const ModernNavigationBar({
@@ -110,10 +108,20 @@ class ModernNavigationBar extends StatelessWidget {
     return ValueListenableBuilder<AppBottomBarStyle>(
       valueListenable: AppLayoutSettings.bottomBarStyle,
       builder: (context, barStyle, _) {
-        // Follow the same panel-opacity slider used by cards / setting panels so
-        // the bottom bar visually belongs to the same surface family. Dragging
-        // "面板透明度" to 100% turns the bar fully transparent — the page glow
-        // (or background image) shows through instead of a hard white slab.
+        if (barStyle == AppBottomBarStyle.liquidGlass) {
+          return SafeArea(
+            top: false,
+            child: _GlassBar(
+              currentIndex: currentIndex,
+              labels: _labels,
+              icons: _icons,
+              activeIcons: _activeIcons,
+              onTap: onTap,
+              showMiniPlayer: showMiniPlayer,
+            ),
+          );
+        }
+
         return ValueListenableBuilder<double>(
           valueListenable: AppBackgroundSettings.panelOpacity,
           builder: (context, panelOpacity, _) {
@@ -122,32 +130,7 @@ class ModernNavigationBar extends StatelessWidget {
               scheme.surface,
             );
             final barColor = tinted.withValues(alpha: panelOpacity);
-            // The bar is the same white as the page in light mode, so it needs a
-            // hairline of its own to stay readable against scrolling content.
             final edgeColor = AppColors.of(context).line;
-
-            if (barStyle == AppBottomBarStyle.liquidGlass) {
-              // 玻璃底栏整个交给 liquid_glass_widgets 的 GlassTabBar。
-              //
-              // 原来用的是 liquid_glass_easy：它只给「一块玻璃面板」，Tab、
-              // 指示器、按压反馈全得自己拼（这个文件里原先那个挤压-拉伸的
-              // _LiquidIndicator 就是自己写的），调不出满意的效果。
-              //
-              // 用 minimizable 而不是 bottom：往下滚页面时整条栏收成「当前 Tab
-              // 一个圆圈」，迷你播放器同时缩短挪到它右边，和搜索圆圈并成一行 ——
-              // Apple Music 那个形态。高度、收起状态见 BottomChrome。
-              return SafeArea(
-                top: false,
-                child: _GlassBar(
-                  currentIndex: currentIndex,
-                  labels: _labels,
-                  icons: _icons,
-                  activeIcons: _activeIcons,
-                  onTap: onTap,
-                  showMiniPlayer: showMiniPlayer,
-                ),
-              );
-            }
 
             return Material(
               color: barColor,
@@ -182,7 +165,9 @@ class ModernNavigationBar extends StatelessWidget {
   }
 }
 
-/// 液态玻璃底栏。视觉参数和 notebook 项目那套是同一份，调过的结论都在注释里。
+/// 液态玻璃底栏（直接调用 `liquid_glass_widgets` ^1.23 的 `GlassTabBar.minimizable`
+/// + `LiquidGlassSettings.ios27` + `IndicatorJellyPhysics.native` + `IndicatorLensOptics.native`，
+/// 对齐 reader 项目）。
 class _GlassBar extends StatelessWidget {
   const _GlassBar({
     required this.currentIndex,
@@ -205,14 +190,6 @@ class _GlassBar extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final c = AppColors.of(context);
 
-    // 选中项要盯着**全局**下标，不能只看 widget.currentIndex。
-    //
-    // 每个页面写死自己的下标（bottomNavIndex: 0/1/2/3），而 IndexedStack 让四个
-    // 页面的底栏同时存在 —— 对任何一个实例来说 currentIndex 从头到尾没变过，
-    // GlassTabBar 收不到 selectedIndex 的变化，指示器就只会「闪」过去而不是滑。
-    // 盯全局的话四个实例同步动，切到哪个都是接着上一个的位置往下演。
-    //
-    // 非外壳模式（深链直接 push 路由）下全局值不更新，那时才用自己的下标。
     return ValueListenableBuilder<int>(
       valueListenable: primaryNavigationIndex,
       builder: (context, globalIndex, _) {
@@ -222,15 +199,11 @@ class _GlassBar extends StatelessWidget {
         return GlassTabBar.minimizable(
           selectedIndex: selected.clamp(0, labels.length - 1),
           onTabSelected: (index) {
-            // 切页时先把栏放回展开态：新页面是从头开始看的，没有理由还保持着
-            // 上一页滚到一半时收起来的样子。
             BottomChrome.minimize.expand();
             if (index == selected) return;
             onTap(index);
           },
-          // 收起状态由全局控制器管，滚动事件在 AppPageScaffold 里喂给它。
           minimizeController: BottomChrome.minimize,
-          // 收起后点那个圆圈就是「把我的 Tab 还回来」。
           onMinimizedTabTap: BottomChrome.minimize.expand,
           trailingButton: GlassTabBarTrailingButton(
             icon: const Icon(AppIcons.search),
@@ -248,13 +221,15 @@ class _GlassBar extends StatelessWidget {
           horizontalPadding: AppGlass.inset,
           barBorderRadius: AppGlass.radius,
           tabPadding: const EdgeInsets.symmetric(horizontal: 2),
-          iconSize: 22,
+          iconSize: AppIconSize.navigation,
           iconLabelSpacing: 2,
           labelFontSize: 11,
-          magnification: 1.05,
+          settings: AppGlass.navigationSettings(context),
+          indicatorJelly: IndicatorJellyPhysics.native,
+          indicatorLens: IndicatorLensOptics.native,
           indicatorExpansion: const EdgeInsets.symmetric(
-            horizontal: 8,
-            vertical: 4,
+            horizontal: 10,
+            vertical: 6,
           ),
           selectedIconColor: scheme.primary,
           unselectedIconColor: c.text.withValues(alpha: 0.62),
@@ -270,26 +245,6 @@ class _GlassBar extends StatelessWidget {
             fontWeight: FontWeight.w500,
             letterSpacing: 0.2,
           ),
-          // 玻璃材质从 AppGlass 取，和迷你播放器共用同一份 —— 它俩上下贴着，
-          // 材质差一点就看得出来「不搭」。
-          settings: AppGlass.panel(context),
-          // 歌曲封面和页面背景深浅变化很大，不能让单张深色图片把浅色主题下的
-          // 整条导航切成深色；材质维持主题亮度，只让背景参与折射。
-          adaptiveBrightness: false,
-          // 静止时画的实心色块。不能直接给半透明色 —— 玻璃会把背后糊掉，
-          // 低透明度的色铺上去基本被吃干净，选中态就看不见了。
-          indicatorColor: Color.alphaBlend(
-            scheme.primary.withValues(alpha: 0.14),
-            scheme.surface,
-          ),
-          indicatorSettings: AppGlass.indicator(context),
-          indicatorPinchStrength: 0.4,
-          // 按压光晕关掉：32px 模糊 + 8px 扩散糊开之后是一大片比指示器还大的
-          // 白晕，在浅色栏上很脏。触感反馈已经有 Haptics，不差这一下视觉。
-          interactionGlowColor: Colors.transparent,
-          // 长按拖动时默认会让整条栏物理形变、文字跟着扭，拖到一半看不清停在
-          // 哪一项。glowOnly 只在触点处亮一下、栏本身不动。
-          interactionBehavior: GlassInteractionBehavior.glowOnly,
           tabs: [
             for (var i = 0; i < labels.length; i++)
               GlassTab(
@@ -305,7 +260,7 @@ class _GlassBar extends StatelessWidget {
   }
 }
 
-/// 标准底栏的一个 Tab。玻璃底栏的 Tab 由 GlassTabBar 自己画，不走这里。
+/// 标准底栏的一个 Tab。玻璃底栏由 `GlassTabBar.minimizable` 绘制。
 class _NavItem extends StatelessWidget {
   final String label;
   final bool selected;
@@ -330,8 +285,6 @@ class _NavItem extends StatelessWidget {
       excludeSemantics: true,
       child: InkWell(
         onTap: onTap,
-        // Silence the platform click sound so tab switches don't punctuate the
-        // music the user is playing.
         enableFeedback: false,
         splashColor: Colors.transparent,
         highlightColor: Colors.transparent,

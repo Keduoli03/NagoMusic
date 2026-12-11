@@ -62,11 +62,22 @@ class WebDavEndpointResolver {
   Future<String?> _probeAll(WebDavSource source, List<String> endpoints) async {
     final headers = WebDavSourceRepository.instance.buildHeaders(source);
     final probePath = source.path.trim().isEmpty ? '/' : source.path.trim();
-    for (final endpoint in endpoints) {
-      final ok = await _probeOne(endpoint, probePath, headers);
+    if (endpoints.length == 1) {
+      final ok = await _probeOne(endpoints.first, probePath, headers);
       if (ok) {
-        _cache[source.id] = _CachedEndpoint(endpoint, DateTime.now());
-        return endpoint;
+        _cache[source.id] = _CachedEndpoint(endpoints.first, DateTime.now());
+      }
+      return endpoints.first;
+    }
+    // 并发探测全部候选地址，优先采用配置顺序最靠前的可用节点，避免内网超时阻塞公网切换。
+    final results = await Future.wait(
+      endpoints.map((ep) => _probeOne(ep, probePath, headers)),
+    );
+    for (var i = 0; i < endpoints.length; i++) {
+      if (results[i]) {
+        final chosen = endpoints[i];
+        _cache[source.id] = _CachedEndpoint(chosen, DateTime.now());
+        return chosen;
       }
     }
     return endpoints.first;

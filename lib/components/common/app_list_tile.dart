@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../app/theme/app_colors.dart';
+import '../../app/theme/app_icon_size.dart';
 
 class AppListTile extends StatelessWidget {
   final Widget? leading;
@@ -93,7 +94,12 @@ class AppListTile extends StatelessWidget {
       child: ListTile(
         dense: dense,
         contentPadding: contentPadding,
-        leading: leading,
+        leading: leading == null
+            ? null
+            : IconTheme.merge(
+                data: const IconThemeData(size: AppIconSize.row),
+                child: leading!,
+              ),
         title: titleWidget ?? _buildTitle(titleColor ?? defaultTitleColor),
         subtitle: _buildSubtitle(subtitleColor ?? defaultSubtitleColor),
         trailing: trailing,

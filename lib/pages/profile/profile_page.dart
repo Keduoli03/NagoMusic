@@ -1,3 +1,4 @@
+import '../../app/theme/app_icon_size.dart';
 import 'package:flutter/material.dart';
 import 'package:nagomusic/app/theme/app_icons.dart';
 
@@ -167,7 +168,7 @@ class ProfilePage extends StatelessWidget {
           color: scheme.primary.withValues(alpha: 0.10),
           borderRadius: BorderRadius.circular(11),
         ),
-        child: Icon(icon, size: 20, color: scheme.primary),
+        child: Icon(icon, size: AppIconSize.row, color: scheme.primary),
       ),
       trailing: const Icon(AppIcons.chevronRight),
       onTap: onTap,

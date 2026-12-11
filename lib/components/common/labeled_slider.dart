@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_miuix/miuix.dart';
 
+/// 全 App 统一的带标签滑块 —— 基于 `flutter_miuix` 的 `MiuixSlider`。
 class LabeledSlider extends StatelessWidget {
   const LabeledSlider({
     super.key,
@@ -37,23 +39,10 @@ class LabeledSlider extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final tickColor = colors.primary;
-    final tickInactiveColor = colors.onSurfaceVariant.withValues(alpha: 0.6);
-    final theme = SliderTheme.of(context).copyWith(
-      thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
-      overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
-      tickMarkShape: const RoundSliderTickMarkShape(tickMarkRadius: 2),
-      activeTickMarkColor: tickColor,
-      inactiveTickMarkColor: tickInactiveColor,
-      activeTrackColor: colors.primary,
-      inactiveTrackColor: colors.onSurfaceVariant.withValues(alpha: 0.24),
-      overlayColor: colors.primary.withValues(alpha: 0.12),
-      showValueIndicator: divisions == null
-          ? ShowValueIndicator.never
-          : ShowValueIndicator.onlyForDiscrete,
-    );
     final displayValue = (valueText ?? '').trim().isEmpty ? null : valueText;
     final detail = (description ?? '').trim().isEmpty ? null : description;
+    final clampedValue = value.clamp(min, max).toDouble();
+
     return Padding(
       padding: padding ?? EdgeInsets.zero,
       child: Column(
@@ -76,21 +65,20 @@ class LabeledSlider extends StatelessWidget {
                 ),
             ],
           ),
-          const SizedBox(height: 6),
-          SliderTheme(
-            data: theme,
-            child: Slider(
-              value: value,
-              min: min,
-              max: max,
-              divisions: divisions,
-              label: label,
-              onChanged: onChanged,
-              onChangeEnd: onChangeEnd,
-            ),
+          const SizedBox(height: 10),
+          MiuixSlider(
+            value: clampedValue,
+            min: min,
+            max: max,
+            steps: divisions ?? 0,
+            showKeyPoints: (divisions ?? 0) > 0 && (divisions ?? 0) <= 10,
+            onValueChanged: onChanged,
+            onValueChangeFinished: onChangeEnd == null
+                ? null
+                : () => onChangeEnd!(clampedValue),
           ),
           if (detail != null) ...[
-            const SizedBox(height: 6),
+            const SizedBox(height: 8),
             Text(
               detail,
               style: TextStyle(

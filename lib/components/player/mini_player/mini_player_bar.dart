@@ -1,3 +1,4 @@
+import '../../../app/theme/app_icon_size.dart';
 import 'dart:ui';
 import 'package:nagomusic/app/theme/app_icons.dart';
 
@@ -11,6 +12,7 @@ import '../../../app/state/settings_state.dart';
 import '../../../app/theme/app_glass.dart';
 import '../../../app/state/song_state.dart';
 import '../../common/artwork_widget.dart';
+import '../transport_icon.dart';
 import '../../layout/bottom_chrome.dart';
 import '../../../pages/player/player_page.dart';
 import '../../../pages/player/widgets/player_bottom_panel.dart';
@@ -28,12 +30,11 @@ class MiniPlayerBar extends StatelessWidget {
   final bool enableSwipe;
   final Widget? trailing;
 
-  /// 作为底栏的 `bottomAccessory` 挂在 `GlassTabBar.minimizable` 上。
-  ///
-  /// 这种模式下位置、宽度、高度全由底栏那套布局算（它要让播放器在收起时滑到
-  /// Tab 圆圈旁边去），所以这里不能再自己套 [padding]，也不能让高度跟着内容走 ——
-  /// 一律 [BottomChrome.accessoryHeight]。
+  /// 作为底栏承载的悬浮玻璃条，高度统一为 [BottomChrome.accessoryHeight]。
   final bool asAccessory;
+
+  /// 底栏下滑收起时的紧凑形态（仅封面 + 歌名 + 播放键，嵌入底栏圆形按钮中间）。
+  final bool compact;
 
   MiniPlayerBar({
     super.key,
@@ -47,18 +48,16 @@ class MiniPlayerBar extends StatelessWidget {
     this.enableSwipe = true,
     this.trailing,
     this.asAccessory = false,
+    this.compact = false,
   }) : player = player ?? PlayerService.instance;
 
   @override
   Widget build(BuildContext context) {
-    // 底栏收起时，播放器要跟着缩成一条窄条塞进那一行 —— 这时候宽度只剩
-    // 「Tab 圆圈和搜索圆圈之间」那一段，两行字 + 队列按钮塞不下，得换个排法。
-    // 这个状态由底栏通过 InheritedWidget 播下来；不在底栏里（详情页单独浮着的
-    // 那种）读不到 scope，默认就是 expanded。
-    final compact =
-        asAccessory &&
-        GlassTabBarAccessoryPlacementScope.of(context) ==
-            GlassTabBarAccessoryPlacement.inline;
+    final isCompact =
+        compact ||
+        (asAccessory &&
+            GlassTabBarAccessoryPlacementScope.of(context) ==
+                GlassTabBarAccessoryPlacement.inline);
 
     // Only rebuild the bar chrome when the SONG changes — not on every position
     // tick. Position/playing are consumed by the leaf play-button & subtitle
@@ -109,11 +108,9 @@ class MiniPlayerBar extends StatelessWidget {
             ? BottomChrome.accessoryHeight - 12
             : artworkSize;
 
-        // 行内容三种形态共用同一套零件，只是收起时把「副标题」和「队列按钮」
-        // 摘掉 —— 那一段宽度只够放下封面、歌名和一个播放键。
         final rowContent = Padding(
           padding: EdgeInsets.symmetric(
-            horizontal: compact ? 6 : 10,
+            horizontal: isCompact ? 8 : 10,
             vertical: asAccessory ? 6 : 7,
           ),
           child: Row(
@@ -135,9 +132,9 @@ class MiniPlayerBar extends StatelessWidget {
                   borderRadius: 10,
                 ),
               ),
-              SizedBox(width: compact ? 8 : 11),
+              SizedBox(width: isCompact ? 8 : 11),
               Expanded(
-                child: compact
+                child: isCompact
                     ? Text(
                         song?.title ?? '未在播放',
                         maxLines: 1,
@@ -157,13 +154,13 @@ class MiniPlayerBar extends StatelessWidget {
                         onOpenPlayer: openPlayer,
                       ),
               ),
-              SizedBox(width: compact ? 4 : 6),
+              SizedBox(width: isCompact ? 4 : 6),
               MiniPlayerPlayButton(
                 player: player,
-                size: compact ? 32 : 38,
+                size: isCompact ? 32 : 38,
                 enabled: hasSong,
               ),
-              if (!compact) ...[
+              if (!isCompact) ...[
                 const SizedBox(width: 4),
                 trailing ??
                     MiniPlayerQueueButton(
@@ -215,15 +212,12 @@ class MiniPlayerBar extends StatelessWidget {
             // 玻璃、播放器是白卡片，上下贴着两种材质。多判一个开关就多一个
             // 它俩会不一致的理由。
             if (barStyle == AppBottomBarStyle.liquidGlass) {
-              // 圆角和玻璃参数都从 AppGlass 取，和底栏是同一份。
-              // 收起后它跟 Tab 圆圈并排，圆角要跟着那个圆圈走，否则一个圆
-              // 一个方角，并排看着就是两件东西。
-              final r = compact
+              final r = isCompact
                   ? BottomChrome.accessoryHeight / 2
                   : AppGlass.radius;
               return GlassContainer(
                 shape: LiquidRoundedSuperellipse(borderRadius: r),
-                settings: AppGlass.panel(context),
+                settings: AppGlass.navigationSettings(context),
                 child: Material(
                   color: Colors.transparent,
                   child: InkWell(
@@ -244,7 +238,8 @@ class MiniPlayerBar extends StatelessWidget {
                 child: ValueListenableBuilder<double>(
                   valueListenable: AppBackgroundSettings.panelBlurStrength,
                   builder: (context, blurStrength, _) {
-                    if (blurStrength <= 0) return content;
+                    // bgColor 完全不透明时 BackdropFilter 完全不可见，跳过可省掉每帧 GPU 模糊。
+                    if (blurStrength <= 0 || bgColor.a >= 1.0) return content;
                     return BackdropFilter(
                       filter: ImageFilter.blur(
                         sigmaX: blurStrength,
@@ -718,16 +713,15 @@ class MiniPlayerPlayButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return ValueListenableBuilder<PlaybackSnapshot>(
-      valueListenable: player.snapshot,
-      builder: (context, snapshot, child) {
-        final playing = snapshot.isPlaying;
+    return ValueListenableBuilder<bool>(
+      valueListenable: player.isPlaying,
+      builder: (context, playing, child) {
         return _MiniPlayerCircleButton(
           size: size,
           // 实心三角 / 双竖条。空心描边的图标读起来像装饰，实心才像「一个按钮」，
           // 而且这颗是整条播放器上唯一的主操作，该比旁边的队列键重。
           icon: playing ? AppIconsFilled.pause : AppIconsFilled.play,
-          iconSize: size * 0.44,
+          iconSize: AppIconSize.row,
           foreground: scheme.primary,
           background: Color.alphaBlend(
             scheme.primary.withValues(alpha: 0.14),
@@ -765,7 +759,7 @@ class MiniPlayerQueueButton extends StatelessWidget {
     return _MiniPlayerCircleButton(
       size: size,
       icon: AppIcons.queue,
-      iconSize: size * 0.5,
+      iconSize: AppIconSize.row,
       foreground: onPressed == null ? color.withValues(alpha: 0.38) : color,
       background: Color.alphaBlend(
         scheme.onSurface.withValues(alpha: 0.07),
@@ -809,23 +803,32 @@ class _MiniPlayerCircleButton extends StatelessWidget {
       label: semanticLabel,
       excludeSemantics: true,
       child: SizedBox(
-        width: size,
-        height: size,
+        width: AppIconSize.tapTarget,
+        height: AppIconSize.tapTarget,
         child: Material(
           // 底色必须是 alphaBlend 出来的**不透明**色。这一对压在磨砂玻璃上，
           // 玻璃把背后糊成一片浅灰，直接给半透明色会被吃得几乎看不见。
-          color: disabled ? Colors.transparent : background,
+          color: Colors.transparent,
           shape: const CircleBorder(),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: onPressed,
             child: Center(
-              child: Icon(
-                icon,
-                size: iconSize,
-                color: disabled
-                    ? foreground.withValues(alpha: 0.38)
-                    : foreground,
+              child: Container(
+                width: size,
+                height: size,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: disabled ? Colors.transparent : background,
+                ),
+                child: TransportIcon(
+                  icon,
+                  size: iconSize,
+                  color: disabled
+                      ? foreground.withValues(alpha: 0.38)
+                      : foreground,
+                ),
               ),
             ),
           ),

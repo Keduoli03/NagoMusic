@@ -3,14 +3,15 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_displaymode/flutter_displaymode.dart';
+import 'package:flutter_miuix/miuix.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:media_cache/media_cache.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app/app.dart';
 import 'app/services/log/log.dart';
 import 'app/services/bili/bili_collection_service.dart';
 import 'app/services/haptic_service.dart';
+import 'app/services/lyrico/lyrico_plugin_manager.dart';
 import 'app/startup/library_warmup_service.dart';
 import 'app/state/settings_state.dart';
 import 'app/services/media_notification_service.dart';
@@ -32,33 +33,20 @@ Future<void> _startApp() async {
   // 进文件。所以启动期的异常照样留得下来，但那次文件读不必挡在首帧前面。
   unawaited(AppLog.instance.ensureLoaded());
 
-  // 首帧要用到的设置一次并行读完。
-  //
-  // 这些 PrefGroup 各自都是「await SharedPreferences.getInstance() 再遍历自己的
-  // 条目」——真正的开销只有第一次那回文件读，之后全是内存操作。原来一条条 await
-  // 排下来，等于把同一个 Future 串成了六轮微任务；并成一组是等价的，但少了那几
-  // 轮往返。
+  // 首帧前所需的三组初始化互不依赖，合并成一次并发等待，缩短冷启动首帧耗时：
+  // 1) 首帧设置 PrefGroups；2) edge-to-edge 系统栏模式；3) 液态玻璃着色器预热。
   await Future.wait([
     AppThemeSettings.ensureLoaded(),
     AppLayoutSettings.ensureLoaded(),
     AppBackgroundSettings.ensureLoaded(),
     PlayerStyleSettings.ensureLoaded(),
     SongListDisplaySettings.ensureLoaded(),
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge),
+    MiuixGlassRendering.load(),
+    LiquidGlassWidgets.initialize(enablePerformanceMonitor: false),
   ]);
 
-  // 画到系统栏底下。不开的话系统会给导航栏留出一条实底，浮动胶囊底栏就等于
-  // 浮在一块满宽白板上。Android 15+ 本来就强制 edge-to-edge，这里显式声明是
-  // 为了老设备行为一致。
-  //
-  // 这条必须在首帧之前生效——它改的是 padding，等首帧画完再切会让整个布局跳一下。
-  await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-
-  // 液态玻璃的着色器要预热一次，否则第一次切底栏 Tab 会卡一下。
-  // 放在 runApp 之前是因为底栏在首帧就要画；它只是编译着色器，很快。
-  await LiquidGlassWidgets.initialize(enablePerformanceMonitor: false);
-
   runApp(
-    // 玻璃组件要靠这层拿到当前亮度（决定高光和阴影的方向），不包就取不到。
     LiquidGlassWidgets.wrap(
       brightnessResolver: Theme.maybeBrightnessOf,
       child: const NagoMusicApp(),
@@ -73,12 +61,10 @@ Future<void> _startApp() async {
   FlutterDisplayMode.setHighRefreshRate();
   Haptics.init();
   MediaNotificationService.init();
-  //   - SharedPreferences.getInstance() reads its backing file once, then
-  //     serves subsequent callers from the in-memory instance.
   //   - fetchAllCached() populates SongDao's static cache; every library
   //     page hits this the moment it initialises.
-  SharedPreferences.getInstance();
   BiliCollectionService.instance.ensureLoaded();
+  LyricoPluginManager.instance.ensureLoaded();
   SongDao().fetchAllCached();
   // Pre-compute Albums/Artists groupings in the background so opening those
   // library pages from "我的" is instant instead of triggering a

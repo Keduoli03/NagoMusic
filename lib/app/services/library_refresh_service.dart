@@ -159,16 +159,10 @@ class LibraryRefreshService {
   Future<Map<String, int>> getCloudSongCounts() async {
     final webDavSources = await _webDavRepo.loadSources();
     final navidromeSources = await _navidromeRepo.loadSources();
-    final entries = await Future.wait([
-      ...webDavSources.map(
-        (s) async =>
-            MapEntry<String, int>(s.id, await _songDao.countBySource(s.id)),
-      ),
-      ...navidromeSources.map(
-        (s) async =>
-            MapEntry<String, int>(s.id, await _songDao.countBySource(s.id)),
-      ),
-    ]);
-    return {for (final e in entries) e.key: e.value};
+    final countsBySource = await _songDao.countBySourceAll();
+    return {
+      for (final s in webDavSources) s.id: countsBySource[s.id] ?? 0,
+      for (final s in navidromeSources) s.id: countsBySource[s.id] ?? 0,
+    };
   }
 }

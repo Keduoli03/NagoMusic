@@ -1,13 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_miuix/miuix.dart';
 
 import '../../app/services/haptic_service.dart';
+import '../../app/state/settings_background_state.dart';
 import '../../app/theme/app_colors.dart';
+import '../../app/theme/app_glass.dart';
 import '../../app/theme/app_radii.dart';
 
-/// 弹窗外壳 —— 供 [AppDialog] 和其它自定义弹窗复用，保证视觉统一。
-///
-/// 移植自 flutter_template_local 的 `AppDialogShell`：
-/// 宽度 = 屏宽 - 64，上限 340（避免平板上出现横长弹窗），圆角 [AppRadii.dialog]，无阴影。
+/// 弹窗外壳 —— 统一采用 HyperOS 4 液态玻璃（`MiuixGlassPanel` + `popupViewGlass`）。
 class AppDialogShell extends StatelessWidget {
   final Widget child;
   final EdgeInsetsGeometry padding;
@@ -20,27 +20,44 @@ class AppDialogShell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     final c = AppColors.of(context);
+    final glassEnabled = AppBackgroundSettings.cardGlassEnabled.value;
     final w = MediaQuery.sizeOf(context).width;
-    final dialogW = (w - 64).clamp(0.0, 340.0);
+    final dialogW = (w - 48).clamp(0.0, 380.0);
     return Dialog(
-      backgroundColor: c.surface,
+      backgroundColor: Colors.transparent,
       elevation: 0,
       insetPadding: EdgeInsets.symmetric(
         horizontal: ((w - dialogW) / 2).clamp(16.0, 60.0),
       ),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppRadii.dialog),
-      ),
       child: ConstrainedBox(
         constraints: BoxConstraints(maxWidth: dialogW),
-        child: Padding(padding: padding, child: child),
+        child: LiquidGlassSurface(
+          borderRadius: AppRadii.rDialog,
+          fillColor: glassEnabled
+              ? AppGlass.cardFillColor(
+                  context,
+                  hasAmbientBackdrop: true,
+                  opacityOverride: theme.brightness == Brightness.dark
+                      ? 0.78
+                      : 0.86,
+                )
+              : c.surface,
+          enableGlass: glassEnabled,
+          enableBlur: glassEnabled,
+          blurSigma: 24,
+          elevated: true,
+          strongRim: true,
+          padding: padding,
+          child: Material(type: MaterialType.transparency, child: child),
+        ),
       ),
     );
   }
 }
 
-/// 与 [AppDialog] 同款的胶囊按钮，对外暴露给自定义弹窗复用。
+/// 与 [AppDialog] 同款的 OS4 玻璃弹窗操作按钮（基于 `MiuixGlassDialogButton`）。
 class AppDialogButton extends StatelessWidget {
   final String label;
   final VoidCallback onTap;
@@ -61,28 +78,41 @@ class AppDialogButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final cols = AppColors.of(context);
-    final scheme = Theme.of(context).colorScheme;
-    final fill = color ?? scheme.primary;
-    return GestureDetector(
-      onTap: () {
-        destructive ? Haptics.heavy() : Haptics.tap();
-        onTap();
-      },
-      behavior: HitTestBehavior.opaque,
-      child: Container(
-        height: 46,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: filled ? fill : cols.line,
-          borderRadius: BorderRadius.circular(23),
-        ),
+    final role = destructive
+        ? MiuixGlassDialogButtonRole.destructive
+        : (filled
+              ? MiuixGlassDialogButtonRole.primary
+              : MiuixGlassDialogButtonRole.normal);
+
+    MiuixButtonColors? customColors;
+    if (color != null && filled) {
+      customColors = MiuixButtonColors(
+        color: color!,
+        disabledColor: color!.withValues(alpha: 0.3),
+        contentColor: Colors.white,
+        disabledContentColor: Colors.white.withValues(alpha: 0.5),
+      );
+    }
+
+    return SizedBox(
+      width: double.infinity,
+      child: MiuixGlassDialogButton(
+        role: role,
+        colors: customColors,
+        minHeight: 46,
+        cornerRadius: 23,
+        insideMargin: const EdgeInsets.symmetric(horizontal: 16),
+        onPressed: () {
+          destructive ? Haptics.heavy() : Haptics.tap();
+          onTap();
+        },
         child: Text(
           label,
-          style: TextStyle(
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(
             fontSize: 15,
             fontWeight: FontWeight.w600,
-            color: filled ? Colors.white : cols.text,
             letterSpacing: 0.2,
           ),
         ),
@@ -151,8 +181,6 @@ class AppDialog extends StatelessWidget {
     final c = AppColors.of(context);
     final scheme = Theme.of(context).colorScheme;
     final confirmColor = isDestructive ? c.danger : scheme.primary;
-    // 纯文案弹窗居中排版；塞了自定义 content 的（表单/列表）保持左对齐，
-    // 否则输入框、单选列表会被挤到中间。
     final centered = contentText != null;
 
     return AppDialogShell(
@@ -212,7 +240,7 @@ class AppDialog extends StatelessWidget {
                   child: AppDialogButton(
                     label: confirmText,
                     filled: true,
-                    color: confirmColor,
+                    color: isDestructive ? null : confirmColor,
                     destructive: isDestructive,
                     onTap: () {
                       onConfirm();

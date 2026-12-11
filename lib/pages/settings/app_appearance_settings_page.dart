@@ -250,6 +250,19 @@ class _AppAppearanceSettingsPageState extends State<AppAppearanceSettingsPage> {
                   );
                 },
               ),
+              ValueListenableBuilder<bool>(
+                valueListenable: AppBackgroundSettings.cardGlassEnabled,
+                builder: (context, glassEnabled, _) {
+                  return AppSettingSwitchTile(
+                    title: '卡片液态玻璃',
+                    subtitle: glassEnabled
+                        ? '设置卡片、弹窗与面板统一使用半透高光玻璃材质'
+                        : '卡片与面板使用纯色实底',
+                    value: glassEnabled,
+                    onChanged: AppBackgroundSettings.setCardGlassEnabled,
+                  );
+                },
+              ),
               ValueListenableBuilder<HapticLevel>(
                 valueListenable: Haptics.levelListenable,
                 builder: (context, level, _) {
@@ -332,8 +345,12 @@ class _AppAppearanceSettingsPageState extends State<AppAppearanceSettingsPage> {
                                   for (final color in colors) ...[
                                     _presetColorItem(
                                       selected:
+                                          (seedColor == null &&
+                                              color.toARGB32() ==
+                                                  AppAccents.inkWhite.light
+                                                      .toARGB32()) ||
                                           seedColor?.toARGB32() ==
-                                          color.toARGB32(),
+                                              color.toARGB32(),
                                       onTap: () =>
                                           AppThemeSettings.setDynamicColorEnabled(
                                             false,
@@ -347,12 +364,42 @@ class _AppAppearanceSettingsPageState extends State<AppAppearanceSettingsPage> {
                                         width: 24,
                                         height: 24,
                                         decoration: BoxDecoration(
-                                          color: color,
+                                          color:
+                                              color.toARGB32() ==
+                                                  AppAccents.inkWhite.light
+                                                      .toARGB32()
+                                              ? null
+                                              : color,
+                                          gradient:
+                                              color.toARGB32() ==
+                                                  AppAccents.inkWhite.light
+                                                      .toARGB32()
+                                              ? LinearGradient(
+                                                  begin: Alignment.topLeft,
+                                                  end: Alignment.bottomRight,
+                                                  stops: const [0.5, 0.5],
+                                                  colors: [
+                                                    AppAccents.inkWhite.light,
+                                                    AppAccents.inkWhite.dark,
+                                                  ],
+                                                )
+                                              : null,
+                                          border:
+                                              color.toARGB32() ==
+                                                  AppAccents.inkWhite.light
+                                                      .toARGB32()
+                                              ? Border.all(
+                                                  color: Theme.of(
+                                                    context,
+                                                  ).colorScheme.outlineVariant,
+                                                  width: 1,
+                                                )
+                                              : null,
                                           shape: BoxShape.circle,
                                         ),
                                       ),
                                     ),
-                                    const SizedBox(width: 12),
+                                    AppSpacing.wGapMd,
                                   ],
                                   _presetColorItem(
                                     selected: seedColor == null,

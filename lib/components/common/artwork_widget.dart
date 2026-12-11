@@ -59,6 +59,13 @@ class _ArtworkWidgetState extends State<ArtworkWidget> with SignalsMixin {
   /// 回写自己的封面。这在「全部歌曲」连续切换时尤其容易发生。
   void _reloadArtwork() {
     final generation = ++_loadGeneration;
+    // 列表缩略图模式且已有本地缓存路径时，build() 直接渲染 Image.file(cachedPath)，
+    // 无需再触发异步 loadArtworkBytes 与重复的淡入动画。
+    final cachedPath = widget.song.localCoverPath?.trim();
+    if (!widget.preferOriginal && cachedPath != null && cachedPath.isNotEmpty) {
+      _loading.value = false;
+      return;
+    }
     // 换歌时同样先走同步命中 —— 首页切筛选会一次换掉六个封面，
     // 走异步的话这六个都要先闪一帧占位图。
     if (_seedFromCache()) return;

@@ -1,3 +1,4 @@
+import '../../../app/theme/app_icon_size.dart';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -10,8 +11,10 @@ import '../../../app/services/lyrics/lyrics_service.dart';
 import '../../../app/services/player_service.dart';
 import '../../../app/state/settings_state.dart';
 import '../../../app/state/song_state.dart';
-import '../../../app/theme/app_icons.dart';
+import '../../../app/theme/app_glass.dart';
+import '../../../app/theme/tokens.dart';
 import '../../../components/common/app_list_tile.dart';
+import '../../../components/player/transport_icon.dart';
 import '../../../components/common/artwork_widget.dart';
 import '../../../components/common/app_switch.dart';
 import '../../../components/common/labeled_slider.dart';
@@ -300,32 +303,36 @@ class _PlayerSeekBarState extends State<PlayerSeekBar> with SignalsMixin {
         final position = widget.player.positionSignal.value;
         final duration = widget.player.durationSignal.value;
         final scheme = Theme.of(context).colorScheme;
-        final trackHeight = switch (widget.stylePreset) {
-          PlayerStylePreset.poster || PlayerStylePreset.immersive => 4.0,
-          PlayerStylePreset.classic => 2.0,
-        };
+        final isDragging = _dragValue.value != null;
+        final trackHeight = isDragging ? 7.0 : 4.5;
         final totalMs = duration?.inMilliseconds ?? 0;
         final max = totalMs <= 0 ? 1.0 : totalMs.toDouble();
         final currentMs = position.inMilliseconds.clamp(0, max.toInt()).toInt();
         final sliderValue = _dragValue.value ?? currentMs.toDouble();
+        final displayMs = sliderValue.round();
+        final timeStyle = AppTypography.caption
+            .on(scheme.onSurfaceVariant.withValues(alpha: 0.72))
+            .copyWith(fontFeatures: const [ui.FontFeature.tabularFigures()]);
         return Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20),
+          padding: AppSpacing.page,
           child: Column(
             children: [
               SliderTheme(
                 data: SliderTheme.of(context).copyWith(
                   trackHeight: trackHeight,
-                  thumbShape: const RoundSliderThumbShape(
-                    enabledThumbRadius: 6,
+                  trackShape: const RoundedRectSliderTrackShape(),
+                  thumbShape: RoundSliderThumbShape(
+                    enabledThumbRadius: isDragging ? 6 : 0,
+                    elevation: 0,
+                    pressedElevation: 0,
                   ),
                   overlayShape: const RoundSliderOverlayShape(
-                    overlayRadius: 12,
+                    overlayRadius: 14,
                   ),
-                  activeTrackColor: scheme.onSurface,
-                  inactiveTrackColor: scheme.onSurfaceVariant.withValues(
-                    alpha: 0.25,
-                  ),
+                  activeTrackColor: scheme.onSurface.withValues(alpha: 0.92),
+                  inactiveTrackColor: scheme.onSurface.withValues(alpha: 0.16),
                   thumbColor: scheme.onSurface,
+                  overlayColor: scheme.onSurface.withValues(alpha: 0.10),
                 ),
                 child: Slider(
                   value: sliderValue.clamp(0, max).toDouble(),
@@ -345,26 +352,20 @@ class _PlayerSeekBarState extends State<PlayerSeekBar> with SignalsMixin {
                 ),
               ),
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 6),
+                padding: AppSpacing.hMd,
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Text(
                       formatClock(
-                        Duration(milliseconds: currentMs),
+                        Duration(milliseconds: displayMs),
                         zeroText: '00:00',
                       ),
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
-                      ),
+                      style: timeStyle,
                     ),
                     Text(
                       formatClock(duration, zeroText: '00:00'),
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
-                      ),
+                      style: timeStyle,
                     ),
                   ],
                 ),
@@ -382,6 +383,41 @@ class _PlayerControls extends StatelessWidget {
 
   const _PlayerControls({required this.player});
 
+  Widget _glassControlButton(
+    BuildContext context, {
+    required double size,
+    required double iconSize,
+    required IconData icon,
+    required Color iconColor,
+    required VoidCallback onPressed,
+    bool primary = false,
+  }) {
+    final brightness = Theme.of(context).brightness;
+    return SizedBox(
+      width: size,
+      height: size,
+      child: LiquidGlassSurface(
+        borderRadius: AppRadii.rPill,
+        fillColor: AppGlass.playerGlassFill(brightness, primary: primary),
+        enableGlass: true,
+        enableBlur: true,
+        blurSigma: primary ? 18 : 12,
+        strongRim: primary,
+        elevated: primary,
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            customBorder: const CircleBorder(),
+            onTap: onPressed,
+            child: Center(
+              child: TransportIcon(icon, size: iconSize, color: iconColor),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -392,24 +428,33 @@ class _PlayerControls extends StatelessWidget {
         return Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            IconButton(
-              iconSize: 48,
-              icon: Icon(AppIconsFilled.skipPrevious, color: iconColor),
+            _glassControlButton(
+              context,
+              size: 52,
+              iconSize: AppIconSize.skip,
+              icon: AppIconsFilled.skipPrevious,
+              iconColor: iconColor,
               onPressed: player.previous,
             ),
-            const SizedBox(width: 20),
-            IconButton(
-              iconSize: 56,
-              icon: Icon(
-                playing ? AppIconsFilled.pause : AppIconsFilled.play,
-                color: iconColor,
-              ),
+            AppSpacing.wGapMd,
+            AppSpacing.wGapSm,
+            _glassControlButton(
+              context,
+              size: 72,
+              iconSize: AppIconSize.play,
+              icon: playing ? AppIconsFilled.pause : AppIconsFilled.play,
+              iconColor: iconColor,
               onPressed: player.togglePlayPause,
+              primary: true,
             ),
-            const SizedBox(width: 20),
-            IconButton(
-              iconSize: 48,
-              icon: Icon(AppIconsFilled.skipNext, color: iconColor),
+            AppSpacing.wGapMd,
+            AppSpacing.wGapSm,
+            _glassControlButton(
+              context,
+              size: 52,
+              iconSize: AppIconSize.skip,
+              icon: AppIconsFilled.skipNext,
+              iconColor: iconColor,
               onPressed: player.next,
             ),
           ],
@@ -537,32 +582,48 @@ class _BottomActions extends StatelessWidget {
               return const SizedBox.shrink();
             }
             return Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final slots = (constraints.maxWidth / 52)
-                      .floor()
-                      .clamp(1, 6)
-                      .toInt();
-                  final useOverflow = actions.length > slots;
-                  final visibleCount = useOverflow ? slots - 1 : actions.length;
-                  final visible = actions.take(visibleCount).toList();
-                  final overflow = actions.skip(visibleCount).toList();
-                  return Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      for (final action in visible)
-                        action.buildButton(iconColor),
-                      if (useOverflow)
-                        IconButton(
-                          tooltip: '更多操作',
-                          icon: Icon(AppIcons.moreHorizontal, color: iconColor),
-                          onPressed: () =>
-                              _showOverflowSheet(context, overflow),
-                        ),
-                    ],
-                  );
-                },
+              padding: AppSpacing.page,
+              child: LiquidGlassSurface(
+                borderRadius: AppRadii.rPill,
+                fillColor: AppGlass.playerGlassFill(
+                  Theme.of(context).brightness,
+                ),
+                enableGlass: true,
+                enableBlur: true,
+                blurSigma: 14,
+                showShadow: false,
+                padding: AppSpacing.hMd,
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final slots = (constraints.maxWidth / 52)
+                        .floor()
+                        .clamp(1, 6)
+                        .toInt();
+                    final useOverflow = actions.length > slots;
+                    final visibleCount = useOverflow
+                        ? slots - 1
+                        : actions.length;
+                    final visible = actions.take(visibleCount).toList();
+                    final overflow = actions.skip(visibleCount).toList();
+                    return Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        for (final action in visible)
+                          action.buildButton(iconColor),
+                        if (useOverflow)
+                          IconButton(
+                            tooltip: '更多操作',
+                            icon: Icon(
+                              AppIcons.moreHorizontal,
+                              color: iconColor,
+                            ),
+                            onPressed: () =>
+                                _showOverflowSheet(context, overflow),
+                          ),
+                      ],
+                    );
+                  },
+                ),
               ),
             );
           },
@@ -1179,7 +1240,11 @@ class _PlaylistHeader extends StatelessWidget {
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(modeIcon, size: 16, color: secondaryTextColor),
+                            Icon(
+                              modeIcon,
+                              size: AppIconSize.auxiliary,
+                              color: secondaryTextColor,
+                            ),
                             const SizedBox(width: 5),
                             Text(
                               '$modeLabel · $current/$total',
@@ -1203,7 +1268,11 @@ class _PlaylistHeader extends StatelessWidget {
                   minimumSize: Size.zero,
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
-                icon: Icon(AppIcons.trash, size: 19, color: secondaryTextColor),
+                icon: Icon(
+                  AppIcons.trash,
+                  size: AppIconSize.row,
+                  color: secondaryTextColor,
+                ),
                 label: Text(
                   '清空',
                   style: TextStyle(fontSize: 13, color: secondaryTextColor),

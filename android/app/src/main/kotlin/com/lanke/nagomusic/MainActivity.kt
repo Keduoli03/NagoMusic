@@ -14,7 +14,15 @@ import android.os.StatFs
 import android.os.storage.StorageManager
 import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
+import com.lanke.nagomusic.lyrico.LyricoHostApi
+import com.lanke.nagomusic.lyrico.LyricoPluginRuntime
 import com.ryanheise.audioservice.AudioServiceActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import io.github.proify.lyricon.lyric.model.LyricWord
@@ -29,15 +37,74 @@ class MainActivity : AudioServiceActivity() {
     private val downloadsChannelName = "com.lanke.nagomusic/downloads"
     private val artworkChannelName = "com.lanke.nagomusic/native_artwork"
     private val deviceStorageChannelName = "app/device_storage"
+    private val lyricoRuntimeChannelName = "com.lanke.nagomusic/lyrico_runtime"
+    private val lyricoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var lyricoRuntime: LyricoPluginRuntime? = null
     private val notificationId = 10010
     private val notificationChannelId = "meizu_lyric_channel"
     private var flagShowTicker: Int? = null
     private var flagUpdateTicker: Int? = null
     private var lyriconProvider: LyriconProvider? = null
     private var lyriconEnabled = false
+    private val thumbnailExecutor = java.util.concurrent.Executors.newFixedThreadPool(3)
+
+    override fun onDestroy() {
+        lyricoScope.cancel()
+        thumbnailExecutor.shutdownNow()
+        super.onDestroy()
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            lyricoRuntimeChannelName
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "invokePlugin" -> {
+                    val pluginDir = call.argument<String>("pluginDir") ?: ""
+                    val manifestJson = call.argument<String>("manifestJson") ?: "{}"
+                    val functionName = call.argument<String>("functionName") ?: ""
+                    val requestJson = call.argument<String>("requestJson") ?: "{}"
+                    if (lyricoRuntime == null) {
+                        val pkgInfo = try {
+                            packageManager.getPackageInfo(packageName, 0)
+                        } catch (_: Throwable) {
+                            null
+                        }
+                        lyricoRuntime = LyricoPluginRuntime(
+                            appVersionName = pkgInfo?.versionName ?: "1.0.0",
+                            appVersionCode = pkgInfo?.longVersionCode?.toInt() ?: 1,
+                        )
+                    }
+                    lyricoScope.launch {
+                        try {
+                            val response = lyricoRuntime!!.invokePlugin(
+                                pluginDirPath = pluginDir,
+                                manifestJson = manifestJson,
+                                functionName = functionName,
+                                requestJson = requestJson,
+                            )
+                            withContext(Dispatchers.Main) {
+                                result.success(response)
+                            }
+                        } catch (e: Throwable) {
+                            withContext(Dispatchers.Main) {
+                                result.error("LYRICO_JS_ERROR", e.message ?: e.toString(), null)
+                            }
+                        }
+                    }
+                }
+                "clearCache" -> {
+                    val pluginId = call.argument<String>("pluginId") ?: ""
+                    if (pluginId.isNotEmpty()) {
+                        LyricoHostApi.clearPluginCache(pluginId)
+                    }
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             channelName
@@ -151,10 +218,15 @@ class MainActivity : AudioServiceActivity() {
                     if (path.isNullOrBlank()) {
                         result.success(null)
                     } else {
-                        try {
-                            result.success(loadAudioThumbnail(path, size))
-                        } catch (t: Throwable) {
-                            result.error("thumbnail_failed", t.message ?: "读取缩略图失败", null)
+                        thumbnailExecutor.execute {
+                            try {
+                                val bytes = loadAudioThumbnail(path, size)
+                                runOnUiThread { result.success(bytes) }
+                            } catch (t: Throwable) {
+                                runOnUiThread {
+                                    result.error("thumbnail_failed", t.message ?: "读取缩略图失败", null)
+                                }
+                            }
                         }
                     }
                 }

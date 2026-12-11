@@ -148,49 +148,60 @@ class CloudDriveMusicService {
     var directoryIndex = 0;
 
     onProgress(const ScanProgress(processed: 0, added: 0, total: 0));
+    const dirConcurrency = 3;
     while (directoryIndex < queue.length && !isCancelled()) {
-      final directory = queue[directoryIndex++];
-      final entries = await listChildren(source, directory.id);
-      for (final entry in entries) {
-        if (isCancelled()) break;
-        final displayPath = source.provider == CloudDriveProvider.baidu
-            ? _normalizeDisplayPath(entry.path)
-            : _joinDisplayPath(directory.displayPath, entry.name);
-        if (entry.isDirectory) {
-          if (entry.id.isNotEmpty) {
-            queue.add(_CloudDirectory(id: entry.id, displayPath: displayPath));
+      final batchEnd = (directoryIndex + dirConcurrency).clamp(0, queue.length);
+      final dirBatch = queue.sublist(directoryIndex, batchEnd);
+      directoryIndex = batchEnd;
+      final batchResults = await Future.wait(
+        dirBatch.map((directory) => listChildren(source, directory.id)),
+      );
+      for (var b = 0; b < dirBatch.length && !isCancelled(); b++) {
+        final directory = dirBatch[b];
+        final entries = batchResults[b];
+        for (final entry in entries) {
+          if (isCancelled()) break;
+          final displayPath = source.provider == CloudDriveProvider.baidu
+              ? _normalizeDisplayPath(entry.path)
+              : _joinDisplayPath(directory.displayPath, entry.name);
+          if (entry.isDirectory) {
+            if (entry.id.isNotEmpty) {
+              queue.add(
+                _CloudDirectory(id: entry.id, displayPath: displayPath),
+              );
+            }
+            continue;
           }
-          continue;
+          processedFiles += 1;
+          final extension = _extension(entry.name);
+          if (_audioExtensions.contains(extension) && entry.id.isNotEmpty) {
+            final id = '${source.id}:${entry.id}';
+            final base = SongEntity(
+              id: id,
+              title: _titleWithoutExtension(entry.name),
+              artist: source.name.trim().isEmpty
+                  ? source.provider.displayName
+                  : source.name.trim(),
+              album: _parentName(displayPath),
+              uri: placeholderUri(source.provider, entry.id),
+              isLocal: false,
+              durationMs: entry.durationMs,
+              fileSize: entry.size,
+              format: extension,
+              sourceId: source.id,
+              fileModifiedMs: entry.modifiedMs,
+            );
+            songs.add(_preserveMetadata(base, existingById[id]));
+          }
         }
-        processedFiles += 1;
-        final extension = _extension(entry.name);
-        if (_audioExtensions.contains(extension) && entry.id.isNotEmpty) {
-          final id = '${source.id}:${entry.id}';
-          final base = SongEntity(
-            id: id,
-            title: _titleWithoutExtension(entry.name),
-            artist: source.name.trim().isEmpty
-                ? source.provider.displayName
-                : source.name.trim(),
-            album: _parentName(displayPath),
-            uri: placeholderUri(source.provider, entry.id),
-            isLocal: false,
-            durationMs: entry.durationMs,
-            fileSize: entry.size,
-            format: extension,
-            sourceId: source.id,
-            fileModifiedMs: entry.modifiedMs,
-          );
-          songs.add(_preserveMetadata(base, existingById[id]));
-        }
-        onProgress(
-          ScanProgress(
-            processed: processedFiles,
-            added: 0,
-            total: processedFiles + queue.length - directoryIndex,
-          ),
-        );
       }
+      onProgress(
+        ScanProgress(
+          processed: processedFiles,
+          added: 0,
+          total: processedFiles + queue.length - directoryIndex,
+        ),
+      );
     }
 
     if (isCancelled()) {

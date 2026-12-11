@@ -1,3 +1,4 @@
+import '../../app/theme/app_icon_size.dart';
 import 'package:flutter/material.dart';
 
 import '../../app/services/haptic_service.dart';
@@ -41,13 +42,17 @@ class MediaListActionButton extends StatelessWidget {
           onTap();
         },
         child: Ink(
-          width: 36,
-          height: 36,
+          width: AppIconSize.tapTarget,
+          height: AppIconSize.tapTarget,
           decoration: BoxDecoration(
             color: active ? accent.withValues(alpha: 0.12) : Colors.transparent,
             borderRadius: radius,
           ),
-          child: Icon(icon, size: 21, color: active ? accent : c.text),
+          child: Icon(
+            icon,
+            size: AppIconSize.row,
+            color: active ? accent : c.text,
+          ),
         ),
       ),
     );

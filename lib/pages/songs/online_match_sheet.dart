@@ -1,19 +1,20 @@
+import '../../app/theme/app_icon_size.dart';
 import 'package:flutter/material.dart';
 
+import '../../app/router/app_router.dart';
 import '../../app/services/log/log.dart';
+import '../../app/services/lyrico/lyrico_plugin_manager.dart';
+import '../../app/services/lyrico/lyrico_plugin_models.dart';
 import '../../app/services/lyrics/lyrics_service.dart';
 import '../../app/services/online_meta/online_metadata_service.dart';
-import '../../app/services/online_meta/vkeys_music_api.dart';
 import '../../app/services/player_service.dart';
 import '../../app/state/song_state.dart';
-import '../../app/theme/app_colors.dart';
-import '../../app/theme/app_icons.dart';
-import '../../app/theme/app_radii.dart';
+import '../../app/theme/tokens.dart';
 import '../../components/index.dart';
 
-/// 在线匹配面板：搜 QQ 音乐，把歌名 / 歌手 / 专辑 / 封面 / 歌词写回本地歌曲。
+/// 在线匹配面板：通过已启用的 Lyrico 插件搜索歌曲，把歌名 / 歌手 / 专辑 / 封面 / 歌词写回本地歌曲。
 ///
-/// 打开时用当前歌曲自动搜一次；搜不准就改关键词重搜。选中一条即应用，
+/// 打开时用当前歌曲自动搜一次；搜不准就改关键词或切换插件重搜。选中一条即应用，
 /// 面板返回更新后的 [SongEntity]（没应用任何东西则返回 null）。
 class OnlineMatchSheet extends StatefulWidget {
   final SongEntity song;
@@ -37,13 +38,15 @@ class _OnlineMatchSheetState extends State<OnlineMatchSheet> {
   static const String _logTag = 'OnlineMatchSheet';
 
   final OnlineMetadataService _service = OnlineMetadataService.instance;
+  final LyricoPluginManager _pluginManager = LyricoPluginManager.instance;
   final TextEditingController _queryCtrl = TextEditingController();
 
-  List<VkeysSong> _results = const [];
+  List<LyricoSongResult> _results = const [];
   bool _searching = false;
   bool _applying = false;
   String? _applyingKey;
   bool _searched = false;
+  String? _selectedPluginId;
 
   OnlineMatchOptions _options = const OnlineMatchOptions();
 
@@ -51,7 +54,7 @@ class _OnlineMatchSheetState extends State<OnlineMatchSheet> {
   void initState() {
     super.initState();
     _queryCtrl.text = _service.buildQuery(widget.song);
-    _search();
+    _initAndSearch();
   }
 
   @override
@@ -59,6 +62,21 @@ class _OnlineMatchSheetState extends State<OnlineMatchSheet> {
     _queryCtrl.dispose();
     super.dispose();
   }
+
+  Future<void> _initAndSearch() async {
+    await _pluginManager.ensureLoaded();
+    if (!mounted) return;
+    if (_searchPlugins.isEmpty) {
+      setState(() => _searched = true);
+      return;
+    }
+    await _search();
+  }
+
+  List<LyricoInstalledPlugin> get _searchPlugins => _pluginManager
+      .enabledPlugins
+      .where((p) => p.manifest.supportsSearchSongs)
+      .toList(growable: false);
 
   Future<void> _search() async {
     final keyword = _queryCtrl.text.trim();
@@ -69,10 +87,20 @@ class _OnlineMatchSheetState extends State<OnlineMatchSheet> {
       });
       return;
     }
+    if (_searchPlugins.isEmpty) {
+      setState(() {
+        _results = const [];
+        _searched = true;
+      });
+      return;
+    }
 
     setState(() => _searching = true);
     try {
-      final results = await _service.search(keyword);
+      final results = await _service.search(
+        keyword,
+        pluginId: _selectedPluginId,
+      );
       if (!mounted) return;
       setState(() {
         _results = results;
@@ -80,6 +108,20 @@ class _OnlineMatchSheetState extends State<OnlineMatchSheet> {
       });
     } finally {
       if (mounted) setState(() => _searching = false);
+    }
+  }
+
+  Future<void> _openPluginManager() async {
+    await Navigator.pushNamed(context, AppRoutes.lyricoPlugins);
+    if (!mounted) return;
+    final availableIds = _searchPlugins.map((p) => p.id).toSet();
+    if (_selectedPluginId != null &&
+        !availableIds.contains(_selectedPluginId)) {
+      _selectedPluginId = null;
+    }
+    setState(() {});
+    if (_searchPlugins.isNotEmpty) {
+      await _search();
     }
   }
 
@@ -93,7 +135,7 @@ class _OnlineMatchSheetState extends State<OnlineMatchSheet> {
     await _apply(best);
   }
 
-  Future<void> _apply(VkeysSong match) async {
+  Future<void> _apply(LyricoSongResult match) async {
     if (_options.isNoop) {
       AppToast.show(context, '至少要选一项要覆盖的内容', type: ToastType.error);
       return;
@@ -116,15 +158,9 @@ class _OnlineMatchSheetState extends State<OnlineMatchSheet> {
         return;
       }
 
-      // 歌词换了就让歌词页重新读一次，否则播放中的那首还显示旧词。
       if (outcome.lyricsApplied) {
         LyricsService.instance.reloadCurrentSong();
       }
-
-      // 标题/歌手/封面改了，同步进播放器的内存状态——不然这首歌正在播的话，
-      // 迷你播放条、通知栏、状态栏歌词、以及退出重进的播放页，读到的还是旧
-      // 实例（没封面）。是不是当前播放项由 refreshSongMetadata 自己判断，
-      // 不是就什么都不做，这里不用先查一遍。
       if (outcome.infoApplied || outcome.coverApplied) {
         PlayerService.instance.refreshSongMetadata(outcome.song);
       }
@@ -154,13 +190,13 @@ class _OnlineMatchSheetState extends State<OnlineMatchSheet> {
     return '已更新${parts.join(' / ')}';
   }
 
-  String _keyOf(VkeysSong song) =>
-      song.mid.isNotEmpty ? song.mid : '${song.id}';
+  String _keyOf(LyricoSongResult song) => '${song.pluginId}:${song.id}';
 
   @override
   Widget build(BuildContext context) {
     final c = AppColors.of(context);
     final busy = _searching || _applying;
+    final plugins = _searchPlugins;
 
     return AppSheetPanel(
       title: '在线匹配',
@@ -168,7 +204,7 @@ class _OnlineMatchSheetState extends State<OnlineMatchSheet> {
       child: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+            padding: AppSpacing.pageInsets(bottom: AppSpacing.sm),
             child: Row(
               children: [
                 Expanded(
@@ -177,19 +213,21 @@ class _OnlineMatchSheetState extends State<OnlineMatchSheet> {
                     enabled: !_applying,
                     textInputAction: TextInputAction.search,
                     onSubmitted: (_) => _search(),
-                    style: TextStyle(fontSize: 15, color: c.text),
+                    style: AppTypography.bodyLg.on(c.text),
                     decoration: InputDecoration(
                       isDense: true,
                       filled: true,
                       fillColor: c.mediaBg,
                       hintText: '歌名，可加歌手',
-                      hintStyle: TextStyle(fontSize: 15, color: c.muted),
+                      hintStyle: AppTypography.body.on(c.muted),
                       prefixIcon: Icon(
                         AppIcons.search,
-                        size: 18,
+                        size: AppIconSize.row,
                         color: c.muted,
                       ),
-                      contentPadding: const EdgeInsets.symmetric(vertical: 14),
+                      contentPadding: const EdgeInsets.symmetric(
+                        vertical: AppSpacing.md,
+                      ),
                       border: const OutlineInputBorder(
                         borderRadius: AppRadii.rPanel,
                         borderSide: BorderSide.none,
@@ -197,7 +235,7 @@ class _OnlineMatchSheetState extends State<OnlineMatchSheet> {
                     ),
                   ),
                 ),
-                const SizedBox(width: 10),
+                AppSpacing.wGapSm,
                 FilledButton(
                   onPressed: busy ? null : _search,
                   child: const Text('搜索'),
@@ -205,8 +243,50 @@ class _OnlineMatchSheetState extends State<OnlineMatchSheet> {
               ],
             ),
           ),
+          if (plugins.isNotEmpty)
+            SizedBox(
+              height: 36,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                padding: AppSpacing.page,
+                children: [
+                  _SourceFilterChip(
+                    label: '全部源',
+                    selected: _selectedPluginId == null,
+                    enabled: !busy,
+                    onTap: () {
+                      if (_selectedPluginId == null) return;
+                      setState(() => _selectedPluginId = null);
+                      _search();
+                    },
+                  ),
+                  for (final plugin in plugins) ...[
+                    AppSpacing.wGapSm,
+                    _SourceFilterChip(
+                      label: plugin.name,
+                      selected: _selectedPluginId == plugin.id,
+                      enabled: !busy,
+                      onTap: () {
+                        if (_selectedPluginId == plugin.id) return;
+                        setState(() => _selectedPluginId = plugin.id);
+                        _search();
+                      },
+                    ),
+                  ],
+                  AppSpacing.wGapSm,
+                  _SourceFilterChip(
+                    label: '插件管理',
+                    selected: false,
+                    enabled: !busy,
+                    icon: AppIcons.settings,
+                    onTap: _openPluginManager,
+                  ),
+                ],
+              ),
+            ),
+          if (plugins.isNotEmpty) AppSpacing.gapSm,
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            padding: AppSpacing.pageInsets(bottom: AppSpacing.sm),
             child: Row(
               children: [
                 _OptionChip(
@@ -219,7 +299,7 @@ class _OnlineMatchSheetState extends State<OnlineMatchSheet> {
                     );
                   }),
                 ),
-                const SizedBox(width: 8),
+                AppSpacing.wGapSm,
                 _OptionChip(
                   label: '封面',
                   selected: _options.applyCover,
@@ -230,7 +310,7 @@ class _OnlineMatchSheetState extends State<OnlineMatchSheet> {
                     );
                   }),
                 ),
-                const SizedBox(width: 8),
+                AppSpacing.wGapSm,
                 _OptionChip(
                   label: '歌词',
                   selected: _options.applyLyrics,
@@ -247,7 +327,7 @@ class _OnlineMatchSheetState extends State<OnlineMatchSheet> {
                     onPressed: busy ? null : _applyBest,
                     style: TextButton.styleFrom(
                       visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      padding: AppSpacing.hMd,
                     ),
                     child: const Text('自动选最佳'),
                   )
@@ -258,22 +338,53 @@ class _OnlineMatchSheetState extends State<OnlineMatchSheet> {
                       textAlign: TextAlign.end,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 12, color: c.muted),
+                      style: AppTypography.caption.on(c.muted),
                     ),
                   ),
               ],
             ),
           ),
           const Divider(height: 1, thickness: 0.5),
-          Expanded(child: _buildBody(c)),
+          Expanded(child: _buildBody(c, plugins)),
         ],
       ),
     );
   }
 
-  Widget _buildBody(AppColors c) {
+  Widget _buildBody(AppColors c, List<LyricoInstalledPlugin> plugins) {
     if (_searching) {
       return const Center(child: CircularProgressIndicator());
+    }
+    if (plugins.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: AppSpacing.card,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(AppIcons.cloudDownload, size: 40, color: c.muted),
+              AppSpacing.gapMd,
+              Text(
+                '还没有启用 Lyrico 搜索插件',
+                style: AppTypography.bodyLg.on(c.text),
+                textAlign: TextAlign.center,
+              ),
+              AppSpacing.gapXs,
+              Text(
+                '安装官方插件包或导入 ZIP 后，即可直连 QQ、网易云、酷狗等音源搜索歌词与封面。',
+                textAlign: TextAlign.center,
+                style: AppTypography.meta.on(c.muted),
+              ),
+              AppSpacing.gapLg,
+              FilledButton.icon(
+                onPressed: _openPluginManager,
+                icon: const Icon(AppIcons.add, size: AppIconSize.row),
+                label: const Text('去安装 Lyrico 插件'),
+              ),
+            ],
+          ),
+        ),
+      );
     }
     if (!_searched) {
       return const SizedBox.shrink();
@@ -281,22 +392,19 @@ class _OnlineMatchSheetState extends State<OnlineMatchSheet> {
     if (_results.isEmpty) {
       return Center(
         child: Padding(
-          padding: const EdgeInsets.all(32),
+          padding: AppSpacing.card,
           child: Text(
-            '没搜到结果。\n试试只用歌名，或者换个关键词。',
+            '没搜到结果。\n试试只用歌名、切换其他插件源，或换个关键词。',
             textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 13, color: c.muted, height: 1.6),
+            style: AppTypography.meta.on(c.muted),
           ),
         ),
       );
     }
 
     return ListView.separated(
-      padding: EdgeInsets.fromLTRB(
-        0,
-        4,
-        0,
-        MediaQuery.viewPaddingOf(context).bottom + 16,
+      padding: AppSpacing.listBottom(
+        MediaQuery.viewPaddingOf(context).bottom + AppSpacing.lg,
       ),
       itemCount: _results.length,
       separatorBuilder: (_, _) =>
@@ -315,7 +423,7 @@ class _OnlineMatchSheetState extends State<OnlineMatchSheet> {
 }
 
 class _ResultTile extends StatelessWidget {
-  final VkeysSong song;
+  final LyricoSongResult song;
   final bool busy;
   final bool working;
   final VoidCallback onTap;
@@ -327,20 +435,33 @@ class _ResultTile extends StatelessWidget {
     required this.onTap,
   });
 
+  static String _formatDuration(int ms) {
+    if (ms <= 0) return '';
+    final totalSeconds = ms ~/ 1000;
+    final minutes = totalSeconds ~/ 60;
+    final seconds = totalSeconds % 60;
+    return '${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = AppColors.of(context);
+    final accent = Theme.of(context).colorScheme.primary;
     final subtitle = [
-      if (song.singer.isNotEmpty) song.singer,
+      if (song.artist.isNotEmpty) song.artist,
       if (song.album.isNotEmpty) song.album,
     ].join(' · ');
+    final durationLabel = _formatDuration(song.durationMs);
 
     return Material(
       color: Colors.transparent,
       child: InkWell(
         onTap: busy ? null : onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.lg,
+            vertical: AppSpacing.sm,
+          ),
           child: Row(
             children: [
               ClipRRect(
@@ -348,69 +469,135 @@ class _ResultTile extends StatelessWidget {
                 child: SizedBox(
                   width: 48,
                   height: 48,
-                  child: song.cover.isEmpty
+                  child: song.coverUrl.isEmpty
                       ? ColoredBox(
                           color: c.mediaBg,
                           child: Icon(
                             AppIcons.musicNote,
-                            size: 20,
+                            size: AppIconSize.row,
                             color: c.muted,
                           ),
                         )
                       : Image.network(
-                          song.cover,
+                          song.coverUrl,
                           fit: BoxFit.cover,
                           errorBuilder: (_, _, _) => ColoredBox(
                             color: c.mediaBg,
                             child: Icon(
                               AppIcons.musicNote,
-                              size: 20,
+                              size: AppIconSize.row,
                               color: c.muted,
                             ),
                           ),
                         ),
                 ),
               ),
-              const SizedBox(width: 12),
+              AppSpacing.wGapMd,
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(
-                      song.song,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                        color: c.text,
-                      ),
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            song.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTypography.bodyLg.on(c.text),
+                          ),
+                        ),
+                        AppSpacing.wGapXs,
+                        Container(
+                          padding: AppSpacing.badge,
+                          decoration: BoxDecoration(
+                            color: accent.withValues(alpha: 0.12),
+                            borderRadius: AppRadii.rBadge,
+                          ),
+                          child: Text(
+                            song.pluginName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTypography.badge.on(accent),
+                          ),
+                        ),
+                      ],
                     ),
                     if (subtitle.isNotEmpty) ...[
-                      const SizedBox(height: 3),
+                      AppSpacing.gapXs,
                       Text(
                         subtitle,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 12, color: c.muted),
+                        style: AppTypography.caption.on(c.muted),
                       ),
                     ],
                   ],
                 ),
               ),
-              const SizedBox(width: 8),
+              AppSpacing.wGapSm,
               if (working)
                 const SizedBox(
                   width: 18,
                   height: 18,
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
-              else
-                Text(
-                  song.interval,
-                  style: TextStyle(fontSize: 12, color: c.muted),
+              else if (durationLabel.isNotEmpty)
+                Text(durationLabel, style: AppTypography.caption.on(c.muted)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SourceFilterChip extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final bool enabled;
+  final IconData? icon;
+  final VoidCallback onTap;
+
+  const _SourceFilterChip({
+    required this.label,
+    required this.selected,
+    required this.enabled,
+    required this.onTap,
+    this.icon,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AppColors.of(context);
+    final accent = Theme.of(context).colorScheme.primary;
+    return Material(
+      color: selected ? accent.withValues(alpha: 0.14) : c.mediaBg,
+      borderRadius: AppRadii.rPill,
+      child: InkWell(
+        borderRadius: AppRadii.rPill,
+        onTap: enabled ? onTap : null,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.md,
+            vertical: AppSpacing.xs,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (icon != null) ...[
+                Icon(
+                  icon,
+                  size: AppIconSize.auxiliary,
+                  color: selected ? accent : c.muted,
                 ),
+                AppSpacing.wGapXs,
+              ],
+              Text(
+                label,
+                style: AppTypography.caption.on(selected ? accent : c.text),
+              ),
             ],
           ),
         ),
@@ -443,23 +630,22 @@ class _OptionChip extends StatelessWidget {
         borderRadius: AppRadii.rPill,
         onTap: enabled ? onTap : null,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.md,
+            vertical: AppSpacing.xs,
+          ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               Icon(
-                selected ? AppIcons.checkCircle : AppIcons.circle,
-                size: 15,
+                selected ? AppIcons.check : AppIcons.add,
+                size: 14,
                 color: selected ? accent : c.muted,
               ),
-              const SizedBox(width: 5),
+              AppSpacing.wGapXs,
               Text(
                 label,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: selected ? accent : c.muted,
-                ),
+                style: AppTypography.meta.on(selected ? accent : c.text),
               ),
             ],
           ),

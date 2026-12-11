@@ -1,3 +1,4 @@
+import '../../components/common/state_icons.dart';
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
@@ -59,15 +60,24 @@ String albumYearFromSongs(List<SongEntity> songs) {
   return y <= 0 ? '' : y.toString();
 }
 
+final Map<String, String> _pinyinKeyCache = <String, String>{};
+
 String pinyinKey(String text) {
   final trimmed = text.trim();
   if (trimmed.isEmpty) return '';
+  final cached = _pinyinKeyCache[trimmed];
+  if (cached != null) return cached;
   final p = PinyinHelper.getPinyin(
     trimmed,
     separator: '',
     format: PinyinFormat.WITHOUT_TONE,
   );
-  return (p.isNotEmpty ? p : trimmed).toLowerCase();
+  final key = (p.isNotEmpty ? p : trimmed).toLowerCase();
+  if (_pinyinKeyCache.length >= 8000) {
+    _pinyinKeyCache.clear();
+  }
+  _pinyinKeyCache[trimmed] = key;
+  return key;
 }
 
 List<SongEntity> sortAlbumDetailSongs(
@@ -182,7 +192,7 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> with SignalsMixin {
 
   Future<void> _load() async {
     _loading.value = true;
-    final all = await _songDao.fetchAll();
+    final all = await _songDao.fetchAllCached();
     final payload = await compute(_buildArtistDetailPayload, {
       'songs': all.map((e) => e.toMap()).toList(),
       'artistName': widget.artistName,
@@ -417,11 +427,7 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> with SignalsMixin {
                       fontWeight: FontWeight.bold,
                     ),
                   ),
-                  trailing: Icon(
-                    _albumsExpanded.value
-                        ? AppIcons.chevronUp
-                        : AppIcons.chevronDown,
-                  ),
+                  trailing: ExpandChevron(_albumsExpanded.value),
                   onTap: () {
                     _albumsExpanded.value = !_albumsExpanded.value;
                   },
@@ -501,7 +507,7 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> with SignalsMixin {
 
   Future<void> _load() async {
     _loading.value = true;
-    final all = await _songDao.fetchAll();
+    final all = await _songDao.fetchAllCached();
     final normalized = widget.albumName.trim();
     final filtered = all.where((song) {
       final raw = (song.album ?? '').trim();

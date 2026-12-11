@@ -1,3 +1,4 @@
+import '../../app/theme/app_icon_size.dart';
 import 'package:flutter/material.dart';
 
 import '../../app/state/settings_player_style_state.dart';
@@ -101,7 +102,7 @@ class PlayerStyleCard extends StatelessWidget {
                     ),
                     child: Icon(
                       AppIcons.check,
-                      size: 14,
+                      size: AppIconSize.auxiliary,
                       color: scheme.onPrimary,
                     ),
                   ),

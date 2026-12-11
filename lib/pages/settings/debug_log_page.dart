@@ -1,3 +1,4 @@
+import '../../components/common/state_icons.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -282,11 +283,7 @@ class _LogTile extends StatelessWidget {
                 Text(entry.clock, style: mono.on(scheme.onSurfaceVariant)),
                 if (entry.hasDetail) ...[
                   AppSpacing.wGapXs,
-                  Icon(
-                    expanded ? AppIcons.chevronUp : AppIcons.chevronDown,
-                    size: AppSpacing.md,
-                    color: scheme.onSurfaceVariant,
-                  ),
+                  ExpandChevron(expanded, color: scheme.onSurfaceVariant),
                 ],
               ],
             ),
