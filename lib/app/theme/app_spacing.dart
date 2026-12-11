@@ -56,8 +56,20 @@ abstract final class AppSpacing {
   /// 居中歌词每一行的上下间隔。行内可能还带一行翻译，所以留得比 gapXs 紧。
   static const EdgeInsets lyricRow = EdgeInsets.symmetric(vertical: 5);
 
-  /// 只有横向内边距 —— 顶栏文字按钮这类不需要竖向留白的元素。
+  /// 只有横向内边距 —— 顶栏文字按钮、紧凑行内留白这类不需要竖向留白的元素。
+  static const EdgeInsets hXs = EdgeInsets.symmetric(horizontal: xs);
+  static const EdgeInsets hSm = EdgeInsets.symmetric(horizontal: sm);
   static const EdgeInsets hMd = EdgeInsets.symmetric(horizontal: md);
+
+  /// 只有竖向内边距 —— 空态文案、分组卡片等需要上下呼吸但左右已由父容器控制的元素。
+  static const EdgeInsets vSm = EdgeInsets.symmetric(vertical: sm);
+  static const EdgeInsets vMd = EdgeInsets.symmetric(vertical: md);
+
+  /// 列表型容器紧凑内边距（左右 sm、上下 xs）。
+  static const EdgeInsets cardCompact = EdgeInsets.symmetric(
+    horizontal: sm,
+    vertical: xs,
+  );
 
   /// 只留底部空间，左右不缩进 —— 给 ListTile 这类自带横向内边距的列表用。
   static EdgeInsets listBottom(double bottom) =>
@@ -69,6 +81,7 @@ abstract final class AppSpacing {
   static const SizedBox gapMd = SizedBox(height: md);
   static const SizedBox gapLg = SizedBox(height: lg);
   static const SizedBox gapXl = SizedBox(height: xl);
+  static const SizedBox gapXxl = SizedBox(height: xxl);
 
   // 常用横向间隔
   static const SizedBox wGapXs = SizedBox(width: xs);

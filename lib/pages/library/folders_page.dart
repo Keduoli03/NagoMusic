@@ -141,6 +141,7 @@ class _FoldersPageState extends State<FoldersPage> with SignalsMixin {
           }
           final bottomPadding = AppPageScaffold.scrollableBottomPadding(
             context,
+            hasBottomNav: true,
           );
           return ListView.builder(
             padding: EdgeInsets.fromLTRB(12, 8, 12, bottomPadding),

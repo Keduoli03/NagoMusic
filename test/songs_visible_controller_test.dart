@@ -13,6 +13,25 @@ SongEntity _song(String id, int? fileModifiedMs) {
 }
 
 void main() {
+  test(
+    'sorting a new snapshot does not reuse results from the old snapshot',
+    () async {
+      final controller = SongsVisibleController();
+      Future<SongsVisibleResult> build(List<SongEntity> songs) =>
+          controller.buildVisibleSongs(
+            songs: songs,
+            sourceFilter: 'all',
+            sortKey: 'title',
+            ascending: true,
+            currentMaxCount: 10,
+          );
+      final old = await build([_song('old', null)]);
+      final current = await build([_song('new', null)]);
+      expect(old.allVisible.single.id, 'old');
+      expect(current.allVisible.single.id, 'new');
+    },
+  );
+
   test('sorts songs by file modification time in either direction', () async {
     final controller = SongsVisibleController();
     final songs = [

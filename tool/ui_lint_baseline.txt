@@ -9,3 +9,4 @@ raw_appbar=0
 raw_alert_dialog=10
 raw_snackbar=0
 raw_switch=0
+bottom_nav_padding_desync=0

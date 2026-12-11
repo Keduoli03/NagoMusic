@@ -130,8 +130,43 @@ class LyricsRepository {
     }
   }
 
-  Future<String?> loadCachedLrc(String songId) async {
-    return _readFromCache(songId);
+  Future<String?> loadCachedLrc(String songId) => _readFromCache(songId);
+
+  Future<List<SongEntity>> searchCachedLrc(
+    Iterable<SongEntity> songs,
+    String query, {
+    required bool Function() isCancelled,
+  }) async {
+    Map<String, File>? files = {};
+    try {
+      final dir = await _cacheDirectory();
+      if (!await dir.exists()) return [];
+      await for (final file in dir.list()) {
+        if (isCancelled()) return [];
+        if (file is File && p.extension(file.path) == '.lrc') {
+          files[p.basename(file.path)] = file;
+        }
+      }
+    } catch (_) {
+      // Fall back to individual reads if directory listing is unavailable.
+      files = null;
+    }
+    final matches = <SongEntity>[];
+    for (final song in songs) {
+      if (isCancelled()) return [];
+      final file = files?[_cacheName(song.id, 'lrc')];
+      final content = files == null
+          ? await loadCachedLrc(song.id)
+          : file == null
+          ? null
+          : await _readCachedFile(file);
+      if (content != null &&
+          content.isNotEmpty &&
+          content.toLowerCase().contains(query)) {
+        matches.add(song);
+      }
+    }
+    return matches;
   }
 
   Future<String?> _readFromCache(
@@ -140,10 +175,16 @@ class LyricsRepository {
   }) async {
     try {
       final file = await _cacheFileForSongId(songId, extension: extension);
-      if (!await file.exists()) return null;
-      final bytes = await file.readAsBytes();
-      return utf8.decode(bytes, allowMalformed: true);
+      return await _readCachedFile(file);
     } catch (_) {
+      return null;
+    }
+  }
+
+  Future<String?> _readCachedFile(File file) async {
+    try {
+      return utf8.decode(await file.readAsBytes(), allowMalformed: true);
+    } on FileSystemException {
       return null;
     }
   }
@@ -157,7 +198,7 @@ class LyricsRepository {
     try {
       final lyricsDir = await _ensureLyricsDir();
       final file = File(
-        p.join(lyricsDir.path, '${fnv1a64Hex(songId)}.$extension'),
+        p.join(lyricsDir.path, _cacheName(songId, extension)),
       );
       await file.writeAsString(content, flush: true);
       if (notify) {
@@ -173,8 +214,15 @@ class LyricsRepository {
     String extension = 'lrc',
   }) async {
     final lyricsDir = await _ensureLyricsDir();
-    return File(p.join(lyricsDir.path, '${fnv1a64Hex(songId)}.$extension'));
+    return File(p.join(lyricsDir.path, _cacheName(songId, extension)));
   }
+
+  Future<Directory> _cacheDirectory() async => Directory(
+    p.join((await getApplicationSupportDirectory()).path, 'lyrics'),
+  );
+
+  String _cacheName(String songId, String extension) =>
+      '${fnv1a64Hex(songId)}.$extension';
 
   Future<String?> _readFromEmbeddedTags(SongEntity song) async {
     final uri = (song.uri ?? '').trim();

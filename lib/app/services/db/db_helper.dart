@@ -10,24 +10,16 @@ class DbHelper {
 
   static final DbHelper instance = DbHelper._internal();
 
-  Database? _db;
-  Future<Database>? _openingFuture;
+  Future<Database>? _opening;
 
-  Future<Database> get database async {
-    final current = _db;
-    if (current != null) return current;
-    final inflight = _openingFuture;
-    if (inflight != null) return inflight;
-    final future = _openDb();
-    _openingFuture = future;
+  Future<Database> get database => _opening ??= _openWithRetry();
+
+  Future<Database> _openWithRetry() async {
     try {
-      final db = await future;
-      _db = db;
-      return db;
-    } finally {
-      if (identical(_openingFuture, future)) {
-        _openingFuture = null;
-      }
+      return await _openDb();
+    } catch (_) {
+      _opening = null;
+      rethrow;
     }
   }
 
@@ -70,82 +62,11 @@ CREATE TABLE ${DbConstants.tableSongs} (
   discNumber INTEGER
 )
 ''');
-        await db.execute(
-          'CREATE INDEX IF NOT EXISTS idx_songs_title ON ${DbConstants.tableSongs}(title COLLATE NOCASE)',
-        );
-        await db.execute(
-          'CREATE INDEX IF NOT EXISTS idx_songs_artist ON ${DbConstants.tableSongs}(artist COLLATE NOCASE)',
-        );
-        await db.execute(
-          'CREATE INDEX IF NOT EXISTS idx_songs_album ON ${DbConstants.tableSongs}(album COLLATE NOCASE)',
-        );
-        await db.execute(
-          'CREATE INDEX IF NOT EXISTS idx_songs_source ON ${DbConstants.tableSongs}(sourceId)',
-        );
-        await db.execute(
-          'CREATE INDEX IF NOT EXISTS idx_songs_source_title ON ${DbConstants.tableSongs}(sourceId, title COLLATE NOCASE)',
-        );
-        await db.execute('''
-CREATE TABLE ${DbConstants.tablePlaylists} (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  createdAtMs INTEGER NOT NULL,
-  isFavorite INTEGER NOT NULL,
-  sortOrder INTEGER NOT NULL
-)
-''');
-        await db.execute('''
-CREATE TABLE ${DbConstants.tablePlaylistSongs} (
-  playlistId TEXT NOT NULL,
-  songId TEXT NOT NULL,
-  sortOrder INTEGER NOT NULL,
-  PRIMARY KEY (playlistId, songId)
-)
-''');
-        await db.execute(
-          'CREATE INDEX IF NOT EXISTS idx_playlist_songs_playlist ON ${DbConstants.tablePlaylistSongs}(playlistId, sortOrder)',
-        );
-        await db.execute(
-          'CREATE INDEX IF NOT EXISTS idx_playlist_songs_song ON ${DbConstants.tablePlaylistSongs}(songId)',
-        );
-        await db.execute('''
-CREATE TABLE ${DbConstants.tableListeningDays} (
-  dayKey TEXT PRIMARY KEY,
-  listenMs INTEGER NOT NULL,
-  playCount INTEGER NOT NULL
-)
-''');
-        await db.execute('''
-CREATE TABLE ${DbConstants.tableSongStats} (
-  songId TEXT PRIMARY KEY,
-  listenMs INTEGER NOT NULL,
-  playCount INTEGER NOT NULL,
-  lastPlayedMs INTEGER NOT NULL
-)
-''');
-        await db.execute(
-          'CREATE INDEX IF NOT EXISTS idx_song_stats_playcount ON ${DbConstants.tableSongStats}(playCount)',
-        );
-        await db.execute('''
-CREATE TABLE ${DbConstants.tableAlbumStats} (
-  albumName TEXT PRIMARY KEY,
-  playCount INTEGER NOT NULL,
-  lastPlayedMs INTEGER NOT NULL
-)
-''');
-        await db.execute(
-          'CREATE INDEX IF NOT EXISTS idx_album_stats_playcount ON ${DbConstants.tableAlbumStats}(playCount)',
-        );
-        await db.execute('''
-CREATE TABLE ${DbConstants.tablePlaylistStats} (
-  playlistId TEXT PRIMARY KEY,
-  playCount INTEGER NOT NULL,
-  lastPlayedMs INTEGER NOT NULL
-)
-''');
-        await db.execute(
-          'CREATE INDEX IF NOT EXISTS idx_playlist_stats_playcount ON ${DbConstants.tablePlaylistStats}(playCount)',
-        );
+        await _createSongIndexes(db);
+        await _createPlaylists(db);
+        await _createListeningStats(db);
+        await _createGroupStats(db);
+        await _createRecentIndexes(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
@@ -176,66 +97,13 @@ CREATE TABLE ${DbConstants.tablePlaylistStats} (
           );
         }
         if (oldVersion < 5) {
-          await db.execute(
-            'CREATE INDEX IF NOT EXISTS idx_songs_title ON ${DbConstants.tableSongs}(title COLLATE NOCASE)',
-          );
-          await db.execute(
-            'CREATE INDEX IF NOT EXISTS idx_songs_artist ON ${DbConstants.tableSongs}(artist COLLATE NOCASE)',
-          );
-          await db.execute(
-            'CREATE INDEX IF NOT EXISTS idx_songs_album ON ${DbConstants.tableSongs}(album COLLATE NOCASE)',
-          );
-          await db.execute(
-            'CREATE INDEX IF NOT EXISTS idx_songs_source ON ${DbConstants.tableSongs}(sourceId)',
-          );
-          await db.execute(
-            'CREATE INDEX IF NOT EXISTS idx_songs_source_title ON ${DbConstants.tableSongs}(sourceId, title COLLATE NOCASE)',
-          );
+          await _createSongIndexes(db);
         }
         if (oldVersion < 6) {
-          await db.execute('''
-CREATE TABLE IF NOT EXISTS ${DbConstants.tablePlaylists} (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  createdAtMs INTEGER NOT NULL,
-  isFavorite INTEGER NOT NULL,
-  sortOrder INTEGER NOT NULL
-)
-''');
-          await db.execute('''
-CREATE TABLE IF NOT EXISTS ${DbConstants.tablePlaylistSongs} (
-  playlistId TEXT NOT NULL,
-  songId TEXT NOT NULL,
-  sortOrder INTEGER NOT NULL,
-  PRIMARY KEY (playlistId, songId)
-)
-''');
-          await db.execute(
-            'CREATE INDEX IF NOT EXISTS idx_playlist_songs_playlist ON ${DbConstants.tablePlaylistSongs}(playlistId, sortOrder)',
-          );
-          await db.execute(
-            'CREATE INDEX IF NOT EXISTS idx_playlist_songs_song ON ${DbConstants.tablePlaylistSongs}(songId)',
-          );
+          await _createPlaylists(db);
         }
         if (oldVersion < 7) {
-          await db.execute('''
-CREATE TABLE IF NOT EXISTS ${DbConstants.tableListeningDays} (
-  dayKey TEXT PRIMARY KEY,
-  listenMs INTEGER NOT NULL,
-  playCount INTEGER NOT NULL
-)
-''');
-          await db.execute('''
-CREATE TABLE IF NOT EXISTS ${DbConstants.tableSongStats} (
-  songId TEXT PRIMARY KEY,
-  listenMs INTEGER NOT NULL,
-  playCount INTEGER NOT NULL,
-  lastPlayedMs INTEGER NOT NULL
-)
-''');
-          await db.execute(
-            'CREATE INDEX IF NOT EXISTS idx_song_stats_playcount ON ${DbConstants.tableSongStats}(playCount)',
-          );
+          await _createListeningStats(db);
         }
         if (oldVersion < 8) {
           await db.execute(
@@ -243,26 +111,7 @@ CREATE TABLE IF NOT EXISTS ${DbConstants.tableSongStats} (
           );
         }
         if (oldVersion < 9) {
-          await db.execute('''
-CREATE TABLE IF NOT EXISTS ${DbConstants.tableAlbumStats} (
-  albumName TEXT PRIMARY KEY,
-  playCount INTEGER NOT NULL,
-  lastPlayedMs INTEGER NOT NULL
-)
-''');
-          await db.execute(
-            'CREATE INDEX IF NOT EXISTS idx_album_stats_playcount ON ${DbConstants.tableAlbumStats}(playCount)',
-          );
-          await db.execute('''
-CREATE TABLE IF NOT EXISTS ${DbConstants.tablePlaylistStats} (
-  playlistId TEXT PRIMARY KEY,
-  playCount INTEGER NOT NULL,
-  lastPlayedMs INTEGER NOT NULL
-)
-''');
-          await db.execute(
-            'CREATE INDEX IF NOT EXISTS idx_playlist_stats_playcount ON ${DbConstants.tablePlaylistStats}(playCount)',
-          );
+          await _createGroupStats(db);
         }
         if (oldVersion < 10) {
           // Track/disc numbers so we can offer a proper "album order" sort.
@@ -279,7 +128,113 @@ CREATE TABLE IF NOT EXISTS ${DbConstants.tablePlaylistStats} (
         if (oldVersion < 11) {
           await migrateWebdavSongIdsToPathBased(db);
         }
+        if (oldVersion < 12) {
+          await _createRecentIndexes(db);
+        }
       },
     );
+  }
+
+  static Future<void> _createSongIndexes(Database db) async {
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_songs_title ON ${DbConstants.tableSongs}(title COLLATE NOCASE)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_songs_artist ON ${DbConstants.tableSongs}(artist COLLATE NOCASE)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_songs_album ON ${DbConstants.tableSongs}(album COLLATE NOCASE)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_songs_source ON ${DbConstants.tableSongs}(sourceId)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_songs_source_title ON ${DbConstants.tableSongs}(sourceId, title COLLATE NOCASE)',
+    );
+  }
+
+  static Future<void> _createPlaylists(Database db) async {
+    await db.execute('''
+CREATE TABLE IF NOT EXISTS ${DbConstants.tablePlaylists} (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  createdAtMs INTEGER NOT NULL,
+  isFavorite INTEGER NOT NULL,
+  sortOrder INTEGER NOT NULL
+)
+''');
+    await db.execute('''
+CREATE TABLE IF NOT EXISTS ${DbConstants.tablePlaylistSongs} (
+  playlistId TEXT NOT NULL,
+  songId TEXT NOT NULL,
+  sortOrder INTEGER NOT NULL,
+  PRIMARY KEY (playlistId, songId)
+)
+''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_playlist_songs_playlist ON ${DbConstants.tablePlaylistSongs}(playlistId, sortOrder)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_playlist_songs_song ON ${DbConstants.tablePlaylistSongs}(songId)',
+    );
+  }
+
+  static Future<void> _createListeningStats(Database db) async {
+    await db.execute('''
+CREATE TABLE IF NOT EXISTS ${DbConstants.tableListeningDays} (
+  dayKey TEXT PRIMARY KEY,
+  listenMs INTEGER NOT NULL,
+  playCount INTEGER NOT NULL
+)
+''');
+    await db.execute('''
+CREATE TABLE IF NOT EXISTS ${DbConstants.tableSongStats} (
+  songId TEXT PRIMARY KEY,
+  listenMs INTEGER NOT NULL,
+  playCount INTEGER NOT NULL,
+  lastPlayedMs INTEGER NOT NULL
+)
+''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_song_stats_playcount ON ${DbConstants.tableSongStats}(playCount)',
+    );
+  }
+
+  static Future<void> _createGroupStats(Database db) async {
+    await db.execute('''
+CREATE TABLE IF NOT EXISTS ${DbConstants.tableAlbumStats} (
+  albumName TEXT PRIMARY KEY,
+  playCount INTEGER NOT NULL,
+  lastPlayedMs INTEGER NOT NULL
+)
+''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_album_stats_playcount ON ${DbConstants.tableAlbumStats}(playCount)',
+    );
+    await db.execute('''
+CREATE TABLE IF NOT EXISTS ${DbConstants.tablePlaylistStats} (
+  playlistId TEXT PRIMARY KEY,
+  playCount INTEGER NOT NULL,
+  lastPlayedMs INTEGER NOT NULL
+)
+''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_playlist_stats_playcount ON ${DbConstants.tablePlaylistStats}(playCount)',
+    );
+  }
+
+  static Future<void> _createRecentIndexes(Database db) async {
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_recent_songs ON ${DbConstants.tableSongStats}'
+      '(lastPlayedMs DESC, playCount DESC, listenMs DESC)',
+    );
+    for (final table in [
+      DbConstants.tableAlbumStats,
+      DbConstants.tablePlaylistStats,
+    ]) {
+      await db.execute(
+        'CREATE INDEX IF NOT EXISTS idx_recent_$table ON $table(lastPlayedMs DESC, playCount DESC)',
+      );
+    }
   }
 }

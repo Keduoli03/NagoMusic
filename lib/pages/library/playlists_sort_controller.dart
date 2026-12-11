@@ -46,20 +46,20 @@ class PlaylistsSortController {
   }
 
   /// 按歌单库版本号缓存全量歌单列表；版本没变就直接命中缓存，省一次 DB 查询。
-  Future<List<PlaylistEntity>> loadPlaylists() async {
+  Future<List<PlaylistSummary>> loadPlaylists() async {
     final cacheKey =
         'playlistsv:${CacheVersionStore.instance.getVersion(PlaylistsService.cacheVersionScope)}';
-    final cached = _cacheStore.get<List<PlaylistEntity>>(cacheScope, cacheKey);
+    final cached = _cacheStore.get<List<PlaylistSummary>>(cacheScope, cacheKey);
     if (cached != null) return cached;
-    final playlists = await _service.loadAll();
+    final playlists = await _service.loadSummaries();
     _cacheStore.set(cacheScope, cacheKey, playlists);
     return playlists;
   }
 
   /// 纯排序计算：custom 模式原样返回（拖拽顺序由调用方直接维护），其余模式
   /// 按 key 排序后把"我喜欢"重新置顶。
-  static List<PlaylistEntity> sortPlaylists({
-    required List<PlaylistEntity> playlists,
+  static List<T> sortPlaylists<T extends PlaylistSummary>({
+    required List<T> playlists,
     required String sortMode,
     required bool ascending,
   }) {
@@ -68,12 +68,12 @@ class PlaylistsSortController {
     final favorite = playlists.where((p) => p.isFavorite).toList();
     final others = playlists.where((p) => !p.isFavorite).toList();
 
-    int compare(PlaylistEntity a, PlaylistEntity b) {
+    int compare(PlaylistSummary a, PlaylistSummary b) {
       switch (sortMode) {
         case 'name':
           return a.name.toLowerCase().compareTo(b.name.toLowerCase());
         case 'count':
-          return a.songIds.length.compareTo(b.songIds.length);
+          return a.songCount.compareTo(b.songCount);
         case 'recent':
         default:
           return a.createdAtMs.compareTo(b.createdAtMs);

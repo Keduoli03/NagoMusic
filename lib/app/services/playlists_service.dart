@@ -8,20 +8,37 @@ import 'db/db_constants.dart';
 import 'db/db_helper.dart';
 import 'log/log.dart';
 
-class PlaylistEntity {
+class PlaylistSummary {
   final String id;
   final String name;
-  final List<String> songIds;
   final int createdAtMs;
   final bool isFavorite;
+  final int _songCount;
 
-  const PlaylistEntity({
+  const PlaylistSummary({
     required this.id,
     required this.name,
-    required this.songIds,
     required this.createdAtMs,
     this.isFavorite = false,
+    int songCount = 0,
+  }) : _songCount = songCount;
+
+  int get songCount => _songCount;
+}
+
+class PlaylistEntity extends PlaylistSummary {
+  final List<String> songIds;
+
+  const PlaylistEntity({
+    required super.id,
+    required super.name,
+    required this.songIds,
+    required super.createdAtMs,
+    super.isFavorite,
   });
+
+  @override
+  int get songCount => songIds.length;
 
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -80,8 +97,139 @@ class PlaylistsService {
     CacheVersionStore.instance.bump(cacheVersionScope);
   }
 
-  Future<List<PlaylistEntity>> loadAll() async {
+  Future<List<PlaylistEntity>> loadAll({
+    bool includeOtherPlaylistSongs = true,
+    String? onlyPlaylistId,
+  }) async {
     final db = await DbHelper.instance.database;
+    var rows = await _loadPlaylistRows(db);
+    if (onlyPlaylistId != null) {
+      rows = rows.where((row) => row['id'] == onlyPlaylistId).toList();
+      if (rows.isEmpty) return [];
+    }
+    // Home uses playlist metadata and the first visible favorite's song IDs.
+    final songPlaylistId =
+        onlyPlaylistId ??
+        (includeOtherPlaylistSongs
+            ? null
+            : rows
+                      .where(
+                        (row) =>
+                            row['isFavorite'] == 1 &&
+                            (row['id'] ?? '').toString().isNotEmpty &&
+                            (row['name'] ?? '').toString().trim().isNotEmpty,
+                      )
+                      .firstOrNull?['id']
+                  as String?);
+    final songRows = !includeOtherPlaylistSongs && songPlaylistId == null
+        ? const <Map<String, Object?>>[]
+        : await db.query(
+            DbConstants.tablePlaylistSongs,
+            columns: ['playlistId', 'songId'],
+            where: songPlaylistId == null ? null : 'playlistId = ?',
+            whereArgs: songPlaylistId == null ? null : [songPlaylistId],
+            orderBy: 'sortOrder ASC',
+          );
+    final songsMap = <String, List<String>>{};
+    for (final row in songRows) {
+      final playlistId = (row['playlistId'] ?? '').toString();
+      final songId = (row['songId'] ?? '').toString();
+      if (playlistId.isEmpty || songId.isEmpty) continue;
+      songsMap.putIfAbsent(playlistId, () => []).add(songId);
+    }
+    return [
+      for (final playlist in _summaries(rows))
+        PlaylistEntity(
+          id: playlist.id,
+          name: playlist.name,
+          songIds: songsMap[playlist.id] ?? const [],
+          createdAtMs: playlist.createdAtMs,
+          isFavorite: playlist.isFavorite,
+        ),
+    ];
+  }
+
+  Future<List<PlaylistSummary>> loadSummaries({
+    bool includeCounts = true,
+    Iterable<String>? playlistIds,
+  }) async {
+    final requested = playlistIds?.toSet();
+    final db = await DbHelper.instance.database;
+    final rows = await _loadPlaylistRows(db);
+    if (requested?.isEmpty ?? false) return [];
+    final counts = <String, int>{};
+    if (includeCounts) {
+      final ids = requested?.toList();
+      const countBatchSize = 500;
+      for (
+        var offset = 0;
+        offset < (ids?.length ?? 1);
+        offset += countBatchSize
+      ) {
+        final chunk = ids?.sublist(
+          offset,
+          (offset + countBatchSize).clamp(0, ids.length),
+        );
+        final placeholders = List.filled(chunk?.length ?? 0, '?').join(',');
+        final totals = await db.rawQuery(
+          "SELECT playlistId, COUNT(*) AS total FROM ${DbConstants.tablePlaylistSongs} "
+          "WHERE songId != '' "
+          "${chunk == null ? '' : 'AND playlistId IN ($placeholders) '}"
+          'GROUP BY playlistId',
+          chunk,
+        );
+        for (final row in totals) {
+          counts[row['playlistId'].toString()] = row['total'] as int;
+        }
+      }
+    }
+    return _summaries(rows, counts)
+        .where(
+          (playlist) => requested == null || requested.contains(playlist.id),
+        )
+        .toList();
+  }
+
+  Iterable<PlaylistSummary> _summaries(
+    List<Map<String, Object?>> rows, [
+    Map<String, int> counts = const {},
+  ]) sync* {
+    for (final row in rows) {
+      final id = (row['id'] ?? '').toString();
+      final name = (row['name'] ?? '').toString();
+      if (id.isEmpty || name.trim().isEmpty) continue;
+      yield PlaylistSummary(
+        id: id,
+        name: name,
+        createdAtMs: int.tryParse(row['createdAtMs'].toString()) ?? 0,
+        isFavorite: row['isFavorite'] == 1,
+        songCount: counts[id] ?? 0,
+      );
+    }
+  }
+
+  Future<({String name, bool isFavorite})> loadFavoriteStatus(
+    String songId,
+  ) async {
+    final db = await DbHelper.instance.database;
+    final rows = await _loadPlaylistRows(db);
+    for (final row in rows) {
+      final id = (row['id'] ?? '').toString();
+      final name = (row['name'] ?? '').toString().trim();
+      if (id.isEmpty ||
+          name.isEmpty ||
+          (row['isFavorite'] != 1 && id != favoritePlaylistId)) {
+        continue;
+      }
+      return (
+        name: name,
+        isFavorite: songId.isNotEmpty && await _hasSong(db, id, songId),
+      );
+    }
+    return (name: '', isFavorite: false);
+  }
+
+  Future<List<Map<String, Object?>>> _loadPlaylistRows(Database db) async {
     var rows = await db.query(
       DbConstants.tablePlaylists,
       orderBy: 'sortOrder ASC',
@@ -109,31 +257,7 @@ class PlaylistsService {
         orderBy: 'sortOrder ASC',
       );
     }
-    final songRows = await db.query(
-      DbConstants.tablePlaylistSongs,
-      orderBy: 'sortOrder ASC',
-    );
-    final songsMap = <String, List<String>>{};
-    for (final row in songRows) {
-      final playlistId = (row['playlistId'] ?? '').toString();
-      final songId = (row['songId'] ?? '').toString();
-      if (playlistId.isEmpty || songId.isEmpty) continue;
-      songsMap.putIfAbsent(playlistId, () => []).add(songId);
-    }
-    return rows
-        .map(
-          (row) => PlaylistEntity(
-            id: (row['id'] ?? '').toString(),
-            name: (row['name'] ?? '').toString(),
-            songIds: songsMap[(row['id'] ?? '').toString()] ?? const [],
-            createdAtMs: row['createdAtMs'] is int
-                ? row['createdAtMs'] as int
-                : int.tryParse((row['createdAtMs'] ?? '').toString()) ?? 0,
-            isFavorite: row['isFavorite'] == 1,
-          ),
-        )
-        .where((p) => p.id.isNotEmpty && p.name.trim().isNotEmpty)
-        .toList();
+    return rows;
   }
 
   Future<PlaylistEntity> createPlaylist(String name) async {
@@ -209,15 +333,17 @@ class PlaylistsService {
           .toSet();
       final maxOrder = await _maxSongOrder(txn, playlistId);
       var nextOrder = maxOrder + 1;
+      final batch = txn.batch();
       for (final id in toAdd) {
         if (existing.contains(id)) continue;
-        await txn.insert(
+        batch.insert(
           DbConstants.tablePlaylistSongs,
           {'playlistId': playlistId, 'songId': id, 'sortOrder': nextOrder},
           conflictAlgorithm: ConflictAlgorithm.ignore,
         );
         nextOrder += 1;
       }
+      await batch.commit(noResult: true);
     });
     _bumpCacheVersion();
   }
@@ -227,12 +353,23 @@ class PlaylistsService {
     final toRemove = songIds.where((e) => e.trim().isNotEmpty).toSet();
     if (toRemove.isEmpty) return;
     final db = await DbHelper.instance.database;
-    final placeholders = List.filled(toRemove.length, '?').join(',');
-    await db.delete(
-      DbConstants.tablePlaylistSongs,
-      where: 'playlistId = ? AND songId IN ($placeholders)',
-      whereArgs: [playlistId, ...toRemove],
-    );
+    final ids = toRemove.toList();
+    await db.transaction((txn) async {
+      final batch = txn.batch();
+      // Leave room for the playlist ID on SQLite builds with 999 variables.
+      const chunkSize = 500;
+      for (var start = 0; start < ids.length; start += chunkSize) {
+        final end = (start + chunkSize).clamp(0, ids.length);
+        final chunk = ids.sublist(start, end);
+        final placeholders = List.filled(chunk.length, '?').join(',');
+        batch.delete(
+          DbConstants.tablePlaylistSongs,
+          where: 'playlistId = ? AND songId IN ($placeholders)',
+          whereArgs: [playlistId, ...chunk],
+        );
+      }
+      await batch.commit(noResult: true);
+    });
     _bumpCacheVersion();
   }
 
@@ -258,11 +395,15 @@ class PlaylistsService {
     final id = songId.trim();
     if (id.isEmpty) return false;
     final db = await DbHelper.instance.database;
+    return _hasSong(db, favoritePlaylistId, id);
+  }
+
+  Future<bool> _hasSong(Database db, String playlistId, String songId) async {
     final rows = await db.query(
       DbConstants.tablePlaylistSongs,
       columns: ['songId'],
       where: 'playlistId = ? AND songId = ?',
-      whereArgs: [favoritePlaylistId, id],
+      whereArgs: [playlistId, songId],
       limit: 1,
     );
     return rows.isNotEmpty;
@@ -278,21 +419,13 @@ class PlaylistsService {
         where: 'isFavorite = 0',
         orderBy: 'sortOrder ASC',
       );
+      final requested = orderedIds.toSet();
       final remaining = otherRows
           .map((e) => (e['id'] ?? '').toString())
-          .where((id) => id.isNotEmpty && !orderedIds.contains(id))
+          .where((id) => id.isNotEmpty && !requested.contains(id))
           .toList();
       final nextIds = [...orderedIds, ...remaining];
-      var order = 1;
-      for (final id in nextIds) {
-        await txn.update(
-          DbConstants.tablePlaylists,
-          {'sortOrder': order},
-          where: 'id = ?',
-          whereArgs: [id],
-        );
-        order += 1;
-      }
+      await _writePlaylistOrder(txn, nextIds);
     });
     _bumpCacheVersion();
   }
@@ -313,16 +446,7 @@ class PlaylistsService {
       if (!ids.contains(playlistId)) return;
       ids.removeWhere((id) => id == playlistId || id == favoritePlaylistId);
       final nextIds = [playlistId, ...ids];
-      var order = 1;
-      for (final id in nextIds) {
-        await txn.update(
-          DbConstants.tablePlaylists,
-          {'sortOrder': order},
-          where: 'id = ?',
-          whereArgs: [id],
-        );
-        order += 1;
-      }
+      await _writePlaylistOrder(txn, nextIds);
     });
     _bumpCacheVersion();
   }
@@ -345,27 +469,21 @@ class PlaylistsService {
         whereArgs: [playlistId],
         orderBy: 'sortOrder ASC',
       );
-      final existing = rows.map((e) => (e['songId'] ?? '').toString()).toList();
-      final next = <String>[];
-      for (final id in ids) {
-        if (!existing.contains(id)) continue;
-        if (next.contains(id)) continue;
-        next.add(id);
-      }
-      for (final id in existing) {
-        if (next.contains(id)) continue;
-        next.add(id);
-      }
+      final existing = rows
+          .map((row) => (row['songId'] ?? '').toString())
+          .toSet();
+      final next = <String>{...ids.where(existing.contains), ...existing};
+      final batch = txn.batch();
       var order = 1;
       for (final id in next) {
-        await txn.update(
+        batch.update(
           DbConstants.tablePlaylistSongs,
-          {'sortOrder': order},
+          {'sortOrder': order++},
           where: 'playlistId = ? AND songId = ?',
           whereArgs: [playlistId, id],
         );
-        order += 1;
       }
+      await batch.commit(noResult: true);
     });
     _bumpCacheVersion();
   }
@@ -415,6 +533,21 @@ class PlaylistsService {
           row['isFavorite'] == 1,
       orElse: () => {},
     );
+    if (favoriteRow['id'] == favoritePlaylistId &&
+        favoriteRow['isFavorite'] == 1 &&
+        favoriteRow['sortOrder'] == 0) {
+      var order = 1;
+      var ordered = true;
+      for (final row in rows) {
+        final id = (row['id'] ?? '').toString();
+        if (id.isEmpty || id == favoritePlaylistId) continue;
+        if (row['sortOrder'] != order++) {
+          ordered = false;
+          break;
+        }
+      }
+      if (ordered) return false;
+    }
     var changed = false;
     await db.transaction((txn) async {
       if (favoriteRow.isEmpty) {
@@ -445,25 +578,31 @@ class PlaylistsService {
           );
         }
       }
-      final others = rows
-          .where(
-            (row) =>
-                (row['id'] ?? '').toString() != favoritePlaylistId &&
-                (row['id'] ?? '').toString().isNotEmpty,
-          )
-          .toList();
-      var order = 1;
-      for (final row in others) {
-        await txn.update(
-          DbConstants.tablePlaylists,
-          {'sortOrder': order},
-          where: 'id = ?',
-          whereArgs: [(row['id'] ?? '').toString()],
-        );
-        order += 1;
-      }
+      await _writePlaylistOrder(
+        txn,
+        rows
+            .map((row) => (row['id'] ?? '').toString())
+            .where((id) => id.isNotEmpty && id != favoritePlaylistId),
+      );
     });
     return changed;
+  }
+
+  Future<void> _writePlaylistOrder(
+    Transaction txn,
+    Iterable<String> ids,
+  ) async {
+    final batch = txn.batch();
+    var order = 1;
+    for (final id in ids) {
+      batch.update(
+        DbConstants.tablePlaylists,
+        {'sortOrder': order++},
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+    }
+    await batch.commit(noResult: true);
   }
 
   Future<int> _maxSortOrder(DatabaseExecutor executor) async {
@@ -505,12 +644,11 @@ class PlaylistsService {
           .toList();
       if (playlists.isEmpty) return false;
       await db.transaction((txn) async {
+        final batch = txn.batch();
         var order = 0;
         for (final playlist in playlists) {
-          final id = playlist.id == favoritePlaylistId
-              ? favoritePlaylistId
-              : playlist.id;
-          await txn.insert(
+          final id = playlist.id;
+          batch.insert(
             DbConstants.tablePlaylists,
             {
               'id': id,
@@ -524,7 +662,7 @@ class PlaylistsService {
           var songOrder = 1;
           for (final songId in playlist.songIds) {
             if (songId.trim().isEmpty) continue;
-            await txn.insert(
+            batch.insert(
               DbConstants.tablePlaylistSongs,
               {'playlistId': id, 'songId': songId, 'sortOrder': songOrder},
               conflictAlgorithm: ConflictAlgorithm.ignore,
@@ -533,6 +671,7 @@ class PlaylistsService {
           }
           order += 1;
         }
+        await batch.commit(noResult: true);
       });
       await prefs.remove(_prefsKey);
       return true;

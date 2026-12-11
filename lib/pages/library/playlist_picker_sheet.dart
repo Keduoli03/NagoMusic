@@ -23,7 +23,7 @@ class _PlaylistPickerSheetState extends State<PlaylistPickerSheet>
       PlaylistsActionsController();
 
   late final _loading = createSignal(true);
-  late final _playlists = createSignal<List<PlaylistEntity>>([]);
+  late final _playlists = createSignal<List<PlaylistSummary>>([]);
 
   @override
   void initState() {
@@ -33,7 +33,7 @@ class _PlaylistPickerSheetState extends State<PlaylistPickerSheet>
 
   Future<void> _load() async {
     _loading.value = true;
-    final playlists = await _service.loadAll();
+    final playlists = await _service.loadSummaries();
     if (!mounted) return;
     _playlists.value = playlists;
     _loading.value = false;
@@ -59,7 +59,7 @@ class _PlaylistPickerSheetState extends State<PlaylistPickerSheet>
     );
   }
 
-  Future<void> _addToPlaylist(PlaylistEntity playlist) async {
+  Future<void> _addToPlaylist(PlaylistSummary playlist) async {
     await _actionsController.addSongs(playlist.id, widget.songIds);
     if (!mounted) return;
     AppToast.show(context, '已收藏到歌单');
@@ -100,7 +100,7 @@ class _PlaylistPickerSheetState extends State<PlaylistPickerSheet>
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
-                        subtitle: Text('${p.songIds.length} 首歌曲'),
+                        subtitle: Text('${p.songCount} 首歌曲'),
                         onTap: () => _addToPlaylist(p),
                       ),
                     ),
@@ -120,7 +120,7 @@ Future<bool> showAddToPlaylistDialog(
 
   final service = PlaylistsService.instance;
   final actionsController = PlaylistsActionsController(service: service);
-  final playlists = await service.loadAll();
+  final playlists = await service.loadSummaries();
   if (!context.mounted) return false;
 
   final result = await showDialog<bool>(
@@ -170,7 +170,7 @@ Future<bool> showAddToPlaylistDialog(
                               ).iconTheme.color?.withValues(alpha: 0.7),
                       ),
                       title: playlist.name,
-                      subtitle: '${playlist.songIds.length} 首',
+                      subtitle: '${playlist.songCount} 首',
                       onTap: () async {
                         await actionsController.addSongs(playlist.id, ids);
                         if (!context.mounted) return;

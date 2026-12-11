@@ -25,10 +25,10 @@ class _PlaylistsPageState extends State<PlaylistsPage>
   final PlaylistsSortController _sortController = PlaylistsSortController();
 
   late final _loading = createSignal(true);
-  late final _playlists = createSignal<List<PlaylistEntity>>([]);
+  late final _playlists = createSignal<List<PlaylistSummary>>([]);
   late final _sortMode = createSignal('custom');
   late final _ascending = createSignal(true);
-  List<PlaylistEntity> _allPlaylists = [];
+  List<PlaylistSummary> _allPlaylists = [];
 
   @override
   void initState() {
@@ -92,7 +92,7 @@ class _PlaylistsPageState extends State<PlaylistsPage>
     );
   }
 
-  Future<void> _renamePlaylist(PlaylistEntity playlist) async {
+  Future<void> _renamePlaylist(PlaylistSummary playlist) async {
     await showPlaylistNameDialog(
       context,
       title: '重命名歌单',
@@ -108,7 +108,7 @@ class _PlaylistsPageState extends State<PlaylistsPage>
     );
   }
 
-  Future<void> _deletePlaylist(PlaylistEntity playlist) async {
+  Future<void> _deletePlaylist(PlaylistSummary playlist) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AppDialog(
@@ -125,7 +125,7 @@ class _PlaylistsPageState extends State<PlaylistsPage>
     await _load();
   }
 
-  void _showPlaylistSheet(PlaylistEntity playlist) {
+  void _showPlaylistSheet(PlaylistSummary playlist) {
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
@@ -171,7 +171,7 @@ class _PlaylistsPageState extends State<PlaylistsPage>
     );
   }
 
-  Future<void> _pinPlaylist(PlaylistEntity playlist) async {
+  Future<void> _pinPlaylist(PlaylistSummary playlist) async {
     await _actionsController.pinToTop(playlist.id);
     if (!mounted) return;
     _sortMode.value = 'custom';
@@ -262,7 +262,15 @@ class _PlaylistsPageState extends State<PlaylistsPage>
               : _playlists.value.isEmpty
               ? const Center(child: Text('暂无歌单'))
               : ReorderableListView.builder(
-                  padding: const EdgeInsets.fromLTRB(12, 12, 12, 160),
+                  padding: EdgeInsets.fromLTRB(
+                    12,
+                    12,
+                    12,
+                    AppPageScaffold.scrollableBottomPadding(
+                      context,
+                      hasBottomNav: true,
+                    ),
+                  ),
                   itemCount: _playlists.value.length,
                   buildDefaultDragHandles: false,
                   onReorderItem: (oldIndex, newIndex) {
@@ -289,7 +297,7 @@ class _PlaylistsPageState extends State<PlaylistsPage>
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
-                          subtitle: Text('${p.songIds.length} 首歌曲'),
+                          subtitle: Text('${p.songCount} 首歌曲'),
                           trailing: canReorder
                               ? ReorderableDragStartListener(
                                   index: index,

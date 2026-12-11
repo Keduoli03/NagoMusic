@@ -289,3 +289,5 @@ If these files are added later, update this document and treat them as higher-pr
 6. Summarize what changed, what was run, and any remaining risks.
 
 Keeping changes small, idiomatic, and validated is preferred over large refactors.
+
+保留现有用户行为。

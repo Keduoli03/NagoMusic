@@ -1,5 +1,4 @@
 import 'package:flutter/foundation.dart';
-import 'package:lpinyin/lpinyin.dart';
 
 import '../../app/services/db/dao/song_dao.dart';
 import '../../app/state/song_state.dart';
@@ -32,12 +31,9 @@ class SongsVisibleController {
     required int currentMaxCount,
   }) {
     final filtered = _filterSongs(songs, sourceFilter);
-    final maxCount = currentMaxCount > filtered.length
-        ? filtered.length
-        : currentMaxCount;
     return SongsVisibleResult(
       allVisible: filtered,
-      displayVisible: filtered.take(maxCount).toList(),
+      displayVisible: filtered.take(currentMaxCount).toList(),
     );
   }
 
@@ -57,27 +53,31 @@ class SongsVisibleController {
       sortKey: sortKey,
       ascending: ascending,
     );
-    final cached = useCache
-        ? _cacheStore.get<List<SongEntity>>(cacheScopeVisible, cacheKey)
+    final entry = useCache
+        ? _cacheStore.get<(List<SongEntity>, List<SongEntity>)>(
+            cacheScopeVisible,
+            cacheKey,
+          )
         : null;
+    final cached = identical(entry?.$1, songs) ? entry?.$2 : null;
     final visible =
         cached ??
-        await _buildVisibleSongsAsync(
-          songs: songs,
-          sourceFilter: sourceFilter,
-          sortKey: sortKey,
-          ascending: ascending,
-          playCounts: playCounts,
-        );
+        await compute<
+          (List<SongEntity>, String, String, bool, Map<String, int>),
+          List<SongEntity>
+        >(_buildVisibleSongs, (
+          songs,
+          sourceFilter,
+          sortKey,
+          ascending,
+          playCounts,
+        ));
     if (useCache && cached == null) {
-      _cacheStore.set(cacheScopeVisible, cacheKey, visible);
+      _cacheStore.set(cacheScopeVisible, cacheKey, (songs, visible));
     }
-    final maxCount = currentMaxCount > visible.length
-        ? visible.length
-        : currentMaxCount;
     return SongsVisibleResult(
       allVisible: visible,
-      displayVisible: visible.take(maxCount).toList(),
+      displayVisible: visible.take(currentMaxCount).toList(),
     );
   }
 
@@ -110,66 +110,14 @@ class SongsVisibleController {
   }
 }
 
-Future<List<SongEntity>> _buildVisibleSongsAsync({
-  required List<SongEntity> songs,
-  required String sourceFilter,
-  required String sortKey,
-  required bool ascending,
-  Map<String, int> playCounts = const {},
-}) async {
-  // SongEntity 全由不可变基础类型组成，可直接跨 Isolate 传递，省掉 4 次全库 toMap/fromMap。
-  return compute(_buildVisibleSongsIsolate, (
-    songs: songs,
-    sourceFilter: sourceFilter,
-    sortKey: sortKey,
-    ascending: ascending,
-    playCounts: playCounts,
-  ));
-}
-
-List<SongEntity> _buildVisibleSongsIsolate(
-  ({
-    List<SongEntity> songs,
-    String sourceFilter,
-    String sortKey,
-    bool ascending,
-    Map<String, int> playCounts,
-  })
-  args,
+List<SongEntity> _buildVisibleSongs(
+  (List<SongEntity>, String, String, bool, Map<String, int>) input,
 ) {
-  final sourceFilter = args.sourceFilter;
-  final sortKey = args.sortKey;
-  final ascending = args.ascending;
-  final playCounts = args.playCounts;
-  final songs = args.songs;
-
-  List<SongEntity> list;
-  if (sourceFilter == 'local') {
-    list = songs.where((song) => song.sourceId == 'local').toList();
-  } else if (sourceFilter == 'webdav') {
-    list = songs.where((song) => song.sourceId != 'local').toList();
-  } else if (sourceFilter.startsWith('webdav:')) {
-    final id = sourceFilter.substring('webdav:'.length);
-    list = songs.where((song) => song.sourceId == id).toList();
-  } else {
-    list = List<SongEntity>.from(songs);
-  }
-
+  final (songs, sourceFilter, sortKey, ascending, playCounts) = input;
+  final list = SongsVisibleController._filterSongs(songs, sourceFilter);
   final pinyinCache = <String, String>{};
-  String sortKeyStr(String s) {
-    final trimmed = s.trim();
-    if (trimmed.isEmpty) return '';
-    final cached = pinyinCache[trimmed];
-    if (cached != null) return cached;
-    final p = PinyinHelper.getPinyin(
-      trimmed,
-      separator: '',
-      format: PinyinFormat.WITHOUT_TONE,
-    );
-    final key = (p.isNotEmpty ? p : trimmed).toLowerCase();
-    pinyinCache[trimmed] = key;
-    return key;
-  }
+  String sortKeyStr(String text) =>
+      naturalPinyinSortKey(text, cache: pinyinCache);
 
   bool isUnknownTitle(SongEntity s) =>
       s.title.trim().isEmpty || s.title == '未知标题';
@@ -252,25 +200,18 @@ List<SongEntity> _buildVisibleSongsIsolate(
 
   list.sort(compare);
 
-  if (sortKey == 'artist') {
-    final unknown = list.where(isUnknownArtist).toList();
+  final isUnknown = switch (sortKey) {
+    'artist' => isUnknownArtist,
+    'album' || 'albumTrack' => isUnknownAlbum,
+    'title' => isUnknownTitle,
+    _ => null,
+  };
+  if (isUnknown != null) {
+    final unknown = list.where(isUnknown).toList();
     if (unknown.isNotEmpty) {
-      list.removeWhere(isUnknownArtist);
-      list.insertAll(0, unknown);
-    }
-  } else if (sortKey == 'album' || sortKey == 'albumTrack') {
-    final unknown = list.where(isUnknownAlbum).toList();
-    if (unknown.isNotEmpty) {
-      list.removeWhere(isUnknownAlbum);
-      list.insertAll(0, unknown);
-    }
-  } else if (sortKey == 'title') {
-    final unknown = list.where(isUnknownTitle).toList();
-    if (unknown.isNotEmpty) {
-      list.removeWhere(isUnknownTitle);
+      list.removeWhere(isUnknown);
       list.insertAll(0, unknown);
     }
   }
-
   return list;
 }

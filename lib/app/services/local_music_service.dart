@@ -190,7 +190,7 @@ class LocalMusicService {
     }
 
     if (resolvedSongs.isNotEmpty) {
-      await _songDao.upsertSongs(resolvedSongs);
+      await _songDao.saveSongs(resolvedSongs);
     }
     if (deleteIds.isNotEmpty) {
       removed += await _songDao.deleteByIds(deleteIds);
@@ -242,7 +242,6 @@ class LocalMusicService {
     final scannedSongs = <SongEntity>[];
     final existingSongs = await _songDao.fetchAll(sourceId: 'local');
     final existingById = {for (final song in existingSongs) song.id: song};
-    final existingIds = existingById.keys.toSet();
     final seenPaths = <String>{};
     final candidates = <_LocalScanCandidate>[];
     final customFiles = await _collectCustomFiles(
@@ -358,12 +357,12 @@ class LocalMusicService {
         nextIndex += 1;
         final candidate = candidates[idx];
         final file = File(candidate.path);
-        if (!await file.exists()) {
+        final stat = await file.stat();
+        if (stat.type != FileSystemEntityType.file) {
           processed += 1;
           reportProgress();
           continue;
         }
-        final stat = await file.stat();
         final modifiedMs = stat.modified.millisecondsSinceEpoch;
         final existing = existingById[candidate.path];
         final unchanged =
@@ -400,7 +399,7 @@ class LocalMusicService {
                       : existing.localCoverPath,
                 )
               : existing;
-          scannedSongs.add(nextSong);
+          if (!identical(nextSong, existing)) scannedSongs.add(nextSong);
           processed += 1;
           reportProgress();
           continue;
@@ -475,7 +474,7 @@ class LocalMusicService {
           ),
         );
         processed += 1;
-        if (!existingIds.contains(candidate.path)) {
+        if (existing == null) {
           added += 1;
         }
         reportProgress();

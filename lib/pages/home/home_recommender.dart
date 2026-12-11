@@ -2,6 +2,27 @@ import 'dart:math';
 
 import '../../app/state/song_state.dart';
 
+typedef HomeRecommendations = ({
+  List<SongEntity> daily,
+  List<SongEntity> heart,
+  List<SongEntity> recommended,
+});
+
+HomeRecommendations rankHomeSongs((HomeRecommender, List<SongEntity>) input) {
+  final (recommender, songs) = input;
+  final daily = recommender.daily(songs);
+  final heart = recommender.heart(songs);
+  return (
+    daily: daily,
+    heart: heart,
+    recommended: recommender.recommended(
+      songs,
+      heartRanked: heart,
+      dailyRanked: daily,
+    ),
+  );
+}
+
 /// Weighted recommender for the home page.
 ///
 /// Everything is derived from data we already collect locally — no cross-user
@@ -61,10 +82,35 @@ class HomeRecommender {
       final copy = List<SongEntity>.of(pool)..shuffle(_random);
       return copy.take(limit).toList();
     }
-    final scored = pool.map(_scoreForDaily).toList()
-      ..sort((a, b) => b.score.compareTo(a.score));
+    final scored = pool.map(_scoreForDaily).toList();
+    return _rankDaily(scored, limit);
+  }
+
+  List<SongEntity> _rankDaily(List<_Scored> scored, int limit) {
+    // Estimate a cutoff from an evenly spaced sample. Include every score
+    // at the cutoff so the prefix never drops a candidate tied at its edge.
+    const target = 256;
+    if (limit > 0 && limit <= target ~/ 2 && scored.length >= 4096) {
+      final stride = max(1, scored.length ~/ 1024);
+      final sample = [for (var i = 0; i < scored.length; i += stride) scored[i]]
+        ..sort(_descendingScore);
+      final cutoff = sample[max(0, target ~/ stride - 1)].score;
+      final prefix = scored.where((entry) => entry.score >= cutoff).toList()
+        ..sort(_descendingScore);
+      if (!prefix.asMap().entries.any(
+        (entry) =>
+            entry.key > 0 && prefix[entry.key - 1].score == entry.value.score,
+      )) {
+        final chosen = _diversify(prefix, limit: limit, backfill: false);
+        if (chosen.length == limit) return chosen;
+      }
+    }
+    scored.sort(_descendingScore);
     return _diversify(scored, limit: limit);
   }
+
+  static int _descendingScore(_Scored a, _Scored b) =>
+      b.score.compareTo(a.score);
 
   /// Heart-mode: favorites first, then songs similar to what the user hearts,
   /// scored so heavy-listen favorites float above one-time hearts and unheard
@@ -99,7 +145,7 @@ class HomeRecommender {
             .map((s) => _scoreForHeart(s, artistAffinity, albumAffinity))
             .where((entry) => entry.score > 0)
             .toList()
-          ..sort((a, b) => b.score.compareTo(a.score));
+          ..sort(_descendingScore);
     return _diversify(scored, limit: limit);
   }
 
@@ -268,7 +314,11 @@ class HomeRecommender {
   /// Walk the scored list top-down, dropping picks that would exceed the
   /// per-artist or per-album quota; anything skipped is retried on a second
   /// pass with looser quotas so we always fill `limit`.
-  List<SongEntity> _diversify(List<_Scored> scored, {required int limit}) {
+  List<SongEntity> _diversify(
+    List<_Scored> scored, {
+    required int limit,
+    bool backfill = true,
+  }) {
     final chosen = <SongEntity>[];
     final artistCounts = <String, int>{};
     final albumCounts = <String, int>{};
@@ -282,7 +332,7 @@ class HomeRecommender {
       final albumExceeded =
           album.isNotEmpty && (albumCounts[album] ?? 0) >= _albumQuota;
       if (artistExceeded || albumExceeded) {
-        skipped.add(entry);
+        if (backfill) skipped.add(entry);
         continue;
       }
       chosen.add(entry.song);

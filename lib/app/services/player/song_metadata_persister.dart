@@ -216,7 +216,7 @@ class SongMetadataPersister {
       tagsParsed: tagsParsed ?? song.tagsParsed,
     );
 
-    await _songDao.upsertSongs([next]);
+    await _songDao.saveSongs([next]);
     onSongPersisted(next);
   }
 

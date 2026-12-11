@@ -77,6 +77,7 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   void _runSearch() {
+    final token = ++_searchToken;
     final q = _query.trim().toLowerCase();
     if (q.isEmpty) {
       setState(() {
@@ -86,7 +87,7 @@ class _SearchPageState extends State<SearchPage> {
       return;
     }
     if (_category == SearchCategory.lyric || _category == SearchCategory.all) {
-      _searchWithLyrics(q);
+      _searchWithLyrics(q, token);
     } else {
       final list = _filterSimple(q);
       setState(() {
@@ -119,8 +120,10 @@ class _SearchPageState extends State<SearchPage> {
     }).toList();
   }
 
-  Future<void> _searchWithLyrics(String q) async {
-    final token = ++_searchToken;
+  Future<void> _searchWithLyrics(String q, int token) async {
+    setState(() {
+      _searchingLyrics = true;
+    });
     final base = _category == SearchCategory.all
         ? _filterSimple(q)
         : <SongEntity>[];
@@ -130,31 +133,14 @@ class _SearchPageState extends State<SearchPage> {
       _searchingLyrics = true;
     });
     final baseIds = base.map((e) => e.id).toSet();
-    final candidates = _allSongs
-        .where((song) => !baseIds.contains(song.id))
-        .toList(growable: false);
-    final lyricMatches = <SongEntity>[];
-    const batchSize = 16;
-    for (var offset = 0; offset < candidates.length; offset += batchSize) {
-      if (!mounted || token != _searchToken) return;
-      final end = (offset + batchSize).clamp(0, candidates.length);
-      final slice = candidates.sublist(offset, end);
-      final lrcs = await Future.wait(
-        slice.map((song) => _lyricsRepo.loadCachedLrc(song.id)),
-      );
-      if (!mounted || token != _searchToken) return;
-      for (var i = 0; i < slice.length; i++) {
-        final lrc = lrcs[i];
-        if (lrc != null && lrc.isNotEmpty && lrc.toLowerCase().contains(q)) {
-          lyricMatches.add(slice[i]);
-        }
-      }
-    }
+    final lyricMatches = await _lyricsRepo.searchCachedLrc(
+      _allSongs.where((song) => !baseIds.contains(song.id)),
+      q,
+      isCancelled: () => !mounted || token != _searchToken,
+    );
     if (!mounted || token != _searchToken) return;
     setState(() {
-      _results = _category == SearchCategory.all
-          ? [...base, ...lyricMatches]
-          : lyricMatches;
+      _results = [...base, ...lyricMatches];
       _searchingLyrics = false;
     });
   }

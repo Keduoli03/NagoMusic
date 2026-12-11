@@ -1,7 +1,102 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nagomusic/app/services/webdav/webdav_endpoint_resolver.dart';
+import 'package:nagomusic/app/services/webdav/webdav_source_repository.dart';
 import 'package:nagomusic/app/services/webdav/webdav_url.dart';
 
 void main() {
+  test(
+    'a refreshed probe replaces an in-flight result for the same source',
+    () async {
+      final primary = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final backup = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final firstProbe = Completer<void>();
+      final release = Completer<void>();
+      final resolver = WebDavEndpointResolver.instance;
+      final primaryUrl = 'http://127.0.0.1:${primary.port}';
+      final backupUrl = 'http://127.0.0.1:${backup.port}';
+      var primaryCalls = 0;
+      var backupCalls = 0;
+      Future<void> success(HttpResponse response) async {
+        response.statusCode = 207;
+        response.write('<d:multistatus xmlns:d="DAV:"/>');
+        await response.close();
+      }
+
+      primary.listen((request) async {
+        if (++primaryCalls == 1) {
+          firstProbe.complete();
+          await release.future;
+          await success(request.response);
+        } else {
+          request.response.statusCode = 503;
+          await request.response.close();
+        }
+      });
+      backup.listen((request) async {
+        backupCalls++;
+        await success(request.response);
+      });
+      const id = 'webdav-refresh-inflight-test';
+      try {
+        final source = WebDavSource(
+          id: id,
+          name: 'Test',
+          endpoint: primaryUrl,
+          altEndpoints: [backupUrl],
+          username: '',
+          password: '',
+          path: '/',
+        );
+        final stale = resolver.resolveActiveEndpoint(source);
+        await firstProbe.future.timeout(const Duration(seconds: 3));
+        expect(
+          await resolver.resolveActiveEndpoint(source, forceRefresh: true),
+          backupUrl,
+        );
+        release.complete();
+        expect(await stale, primaryUrl);
+        expect(await resolver.resolveActiveEndpoint(source), backupUrl);
+        expect((primaryCalls, backupCalls), (2, 1));
+      } finally {
+        if (!release.isCompleted) release.complete();
+        resolver.invalidate(id);
+        await primary.close(force: true);
+        await backup.close(force: true);
+      }
+    },
+  );
+
+  test(
+    'playback keeps the stored URL when normalized endpoints coincide',
+    () async {
+      const source = WebDavSource(
+        id: 'webdav-single-test',
+        name: 'Test',
+        endpoint: 'nas.lan/dav',
+        username: '',
+        password: '',
+        path: '/',
+      );
+      final resolver = WebDavEndpointResolver.instance;
+      for (final config in [
+        source,
+        source.copyWith(altEndpoints: ['', 'https://nas.lan/dav/']),
+      ]) {
+        expect(
+          await resolver.resolveActiveEndpoint(config),
+          'https://nas.lan/dav',
+        );
+        expect(
+          await resolver.resolveActiveEndpoint(config, requireAlternates: true),
+          isNull,
+        );
+      }
+    },
+  );
+
   group('parseWebDavEndpoint', () {
     test('裸地址不带协议时 scheme 为 null，等着自动探测', () {
       final parts = parseWebDavEndpoint('ol.330840.xyz/dav');

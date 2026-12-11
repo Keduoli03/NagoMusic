@@ -83,8 +83,8 @@ class _SettingsPageState extends State<SettingsPage> {
                 route: AppRoutes.dataBackup,
               ),
               AppSettingNavTile(
-                title: '关于 NagoMusic',
-                subtitle: '版本号、检查更新与调试日志',
+                title: '关于',
+                subtitle: '版本、检查更新、致谢与调试日志',
                 route: AppRoutes.versionInfo,
               ),
             ],

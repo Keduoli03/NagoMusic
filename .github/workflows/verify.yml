@@ -1,0 +1,48 @@
+name: verify
+
+on:
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  flutter-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - run: sudo apt-get update && sudo apt-get install -y ripgrep
+      - run: flutter pub get
+      - run: flutter analyze --no-pub lib test
+      - run: bash tool/ui_lint.sh
+      - run: |
+          if [[ "${{ github.event_name }}" == pull_request ]]; then
+            git fetch --no-tags origin "$BASE_SHA"
+            git show "${BASE_SHA}:tool/ui_lint_baseline.txt" > "$RUNNER_TEMP/ui-baseline.txt"
+            awk -F= '
+              { sub(/\r$/, "", $2) }
+              NR == FNR { previous[$1] = $2; next }
+              $1 in previous && $2 + 0 > previous[$1] + 0 {
+                printf "%s baseline increased from %s to %s\n", $1, previous[$1], $2
+                failed = 1
+              }
+              { delete previous[$1] }
+              END {
+                for (key in previous) {
+                  printf "%s was removed from the UI lint baseline\n", key
+                  failed = 1
+                }
+                exit failed
+              }
+            ' "$RUNNER_TEMP/ui-baseline.txt" tool/ui_lint_baseline.txt
+          fi
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      - run: bash tool/test_all.sh

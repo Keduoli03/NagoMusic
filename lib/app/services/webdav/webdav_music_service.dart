@@ -518,7 +518,6 @@ class WebDavMusicService {
 
     final existingList = await _songDao.fetchAll(sourceId: source.id);
     final existingMap = {for (final s in existingList) s.id: s};
-    final existingIds = existingMap.keys.toSet();
 
     final bool shouldScrape = source.scrapeTagsOnScan;
     final enriched = shouldScrape
@@ -543,11 +542,7 @@ class WebDavMusicService {
       return ScanResult(processed: discovered, added: 0);
     }
 
-    final added = enriched
-        .where((song) => !existingIds.contains(song.id))
-        .length;
-    await _songDao.deleteBySource(source.id);
-    await _songDao.upsertSongs(enriched);
+    final added = await _songDao.replaceSourceSongs(source.id, enriched);
     onProgress(
       ScanProgress(processed: discovered, added: added, total: discovered),
     );

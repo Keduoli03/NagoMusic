@@ -1,3 +1,7 @@
+import 'dart:math';
+
+import 'package:sqflite/sqflite.dart';
+
 import '../state/player_state.dart';
 import '../utils/format_utils.dart';
 import 'db/db_constants.dart';
@@ -65,6 +69,8 @@ class StatsService {
   static final StatsService instance = StatsService._internal();
 
   static const String _logTag = 'StatsService';
+  static const _recentSongOrder =
+      'lastPlayedMs DESC, playCount DESC, listenMs DESC';
 
   StatsService._internal();
 
@@ -156,45 +162,48 @@ class StatsService {
     return map;
   }
 
-  /// Map of songId -> lastPlayedMs. Powers the home recommender's recency /
-  /// time-of-day signals.
-  Future<Map<String, int>> fetchLastPlayedTimestamps() async {
+  Future<({Map<String, int> playCounts, Map<String, int> lastPlayedMs})>
+  fetchRecommendationHistory() async {
     final db = await DbHelper.instance.database;
     final rows = await db.query(
       DbConstants.tableSongStats,
-      columns: ['songId', 'lastPlayedMs'],
+      columns: ['songId', 'playCount', 'lastPlayedMs'],
     );
-    final map = <String, int>{};
+    final playCounts = <String, int>{};
+    final lastPlayedMs = <String, int>{};
     for (final row in rows) {
-      map[row['songId'].toString()] = _parseInt(row['lastPlayedMs']);
+      final id = row['songId'].toString();
+      playCounts[id] = _parseInt(row['playCount']);
+      lastPlayedMs[id] = _parseInt(row['lastPlayedMs']);
     }
-    return map;
+    return (playCounts: playCounts, lastPlayedMs: lastPlayedMs);
   }
 
-  Future<List<SongListeningStat>> fetchTopSongs({int limit = 20}) async {
+  Future<List<SongListeningStat>> fetchTopSongs({int limit = 20}) =>
+      _fetchSongStats('playCount DESC, listenMs DESC', limit);
+
+  Future<List<SongListeningStat>> fetchRecentSongs({int limit = 20}) =>
+      _fetchSongStats(_recentSongOrder, limit);
+
+  Future<List<String>> fetchRecentSongIds({required int limit}) async {
     final db = await DbHelper.instance.database;
     final rows = await db.query(
       DbConstants.tableSongStats,
-      orderBy: 'playCount DESC, listenMs DESC',
+      columns: ['songId'],
+      orderBy: _recentSongOrder,
       limit: limit,
     );
-    return rows
-        .map(
-          (row) => SongListeningStat(
-            songId: row['songId'].toString(),
-            listenMs: _parseInt(row['listenMs']),
-            playCount: _parseInt(row['playCount']),
-            lastPlayedMs: _parseInt(row['lastPlayedMs']),
-          ),
-        )
-        .toList();
+    return [for (final row in rows) row['songId'].toString()];
   }
 
-  Future<List<SongListeningStat>> fetchRecentSongs({int limit = 20}) async {
+  Future<List<SongListeningStat>> _fetchSongStats(
+    String orderBy,
+    int limit,
+  ) async {
     final db = await DbHelper.instance.database;
     final rows = await db.query(
       DbConstants.tableSongStats,
-      orderBy: 'lastPlayedMs DESC, playCount DESC, listenMs DESC',
+      orderBy: orderBy,
       limit: limit,
     );
     return rows
@@ -313,67 +322,25 @@ class StatsService {
       final now = DateTime.now();
       final nowMs = now.millisecondsSinceEpoch;
       final dayKey = formatDayKey(now);
-      await db.transaction((txn) async {
-        if (songListenMs > 0 || songPlayCount > 0) {
-          final rows = await txn.query(
-            DbConstants.tableSongStats,
-            columns: ['listenMs', 'playCount'],
-            where: 'songId = ?',
-            whereArgs: [songId],
-            limit: 1,
-          );
-          if (rows.isEmpty) {
-            await txn.insert(DbConstants.tableSongStats, {
-              'songId': songId,
-              'listenMs': songListenMs,
-              'playCount': songPlayCount,
-              'lastPlayedMs': nowMs,
-            });
-          } else {
-            final current = rows.first;
-            final nextListenMs = _parseInt(current['listenMs']) + songListenMs;
-            final nextPlayCount =
-                _parseInt(current['playCount']) + songPlayCount;
-            await txn.update(
-              DbConstants.tableSongStats,
-              {
-                'listenMs': nextListenMs,
-                'playCount': nextPlayCount,
-                'lastPlayedMs': nowMs,
-              },
-              where: 'songId = ?',
-              whereArgs: [songId],
-            );
-          }
-        }
-        if (dayListenMs > 0 || dayPlayCount > 0) {
-          final rows = await txn.query(
-            DbConstants.tableListeningDays,
-            columns: ['listenMs', 'playCount'],
-            where: 'dayKey = ?',
-            whereArgs: [dayKey],
-            limit: 1,
-          );
-          if (rows.isEmpty) {
-            await txn.insert(DbConstants.tableListeningDays, {
-              'dayKey': dayKey,
-              'listenMs': dayListenMs,
-              'playCount': dayPlayCount,
-            });
-          } else {
-            final current = rows.first;
-            final nextListenMs = _parseInt(current['listenMs']) + dayListenMs;
-            final nextPlayCount =
-                _parseInt(current['playCount']) + dayPlayCount;
-            await txn.update(
-              DbConstants.tableListeningDays,
-              {'listenMs': nextListenMs, 'playCount': nextPlayCount},
-              where: 'dayKey = ?',
-              whereArgs: [dayKey],
-            );
-          }
-        }
-      });
+      final batch = db.batch();
+      _incrementStats(
+        batch,
+        DbConstants.tableSongStats,
+        'songId',
+        songId,
+        listenMs: songListenMs,
+        playCount: songPlayCount,
+        lastPlayedMs: nowMs,
+      );
+      _incrementStats(
+        batch,
+        DbConstants.tableListeningDays,
+        'dayKey',
+        dayKey,
+        listenMs: dayListenMs,
+        playCount: dayPlayCount,
+      );
+      await batch.commit(noResult: true);
     } catch (e, s) {
       AppLog.instance.e(_logTag, '写入播放统计失败 songId=$songId', e, s);
     } finally {
@@ -387,127 +354,147 @@ class StatsService {
     required String idValue,
   }) async {
     final db = await DbHelper.instance.database;
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
-    await db.transaction((txn) async {
-      final rows = await txn.query(
-        table,
-        columns: ['playCount'],
-        where: '$idColumn = ?',
-        whereArgs: [idValue],
-        limit: 1,
-      );
-      if (rows.isEmpty) {
-        await txn.insert(table, {
-          idColumn: idValue,
-          'playCount': 1,
-          'lastPlayedMs': nowMs,
-        });
-        return;
-      }
-      await txn.update(
-        table,
-        {
-          'playCount': _parseInt(rows.first['playCount']) + 1,
-          'lastPlayedMs': nowMs,
-        },
-        where: '$idColumn = ?',
-        whereArgs: [idValue],
-      );
-    });
+    final batch = db.batch();
+    _incrementStats(
+      batch,
+      table,
+      idColumn,
+      idValue,
+      playCount: 1,
+      lastPlayedMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    await batch.commit(noResult: true);
   }
 
-  // ---- Backup / restore ----
+  static void _incrementStats(
+    Batch batch,
+    String table,
+    String idColumn,
+    String id, {
+    required int playCount,
+    int? listenMs,
+    int? lastPlayedMs,
+  }) {
+    if (playCount == 0 && listenMs == 0) return;
+    // INSERT OR IGNORE works on the SQLite version bundled with Android 8.
+    batch.insert(table, {
+      idColumn: id,
+      'playCount': 0,
+      if (listenMs != null) 'listenMs': 0,
+      'lastPlayedMs': ?lastPlayedMs,
+    }, conflictAlgorithm: ConflictAlgorithm.ignore);
+    batch.rawUpdate(
+      "UPDATE $table SET playCount = (CASE typeof(playCount) WHEN 'integer' THEN playCount ELSE 0 END) + ?"
+      '${listenMs == null ? '' : ", listenMs = (CASE typeof(listenMs) WHEN 'integer' THEN listenMs ELSE 0 END) + ?"}'
+      '${lastPlayedMs == null ? '' : ', lastPlayedMs = ?'} WHERE $idColumn = ?',
+      [playCount, ?listenMs, ?lastPlayedMs, id],
+    );
+  }
 
-  /// Dumps all four stats tables as plain row maps for backup.
+  static const _backupTables = [
+    ('songStats', DbConstants.tableSongStats, 'songId', true, true),
+    ('dayStats', DbConstants.tableListeningDays, 'dayKey', true, false),
+    ('albumStats', DbConstants.tableAlbumStats, 'albumName', false, true),
+    (
+      'playlistStats',
+      DbConstants.tablePlaylistStats,
+      'playlistId',
+      false,
+      true,
+    ),
+  ];
+
   Future<Map<String, List<Map<String, dynamic>>>> exportAll() async {
     final db = await DbHelper.instance.database;
-    Future<List<Map<String, dynamic>>> dump(String table) async {
-      final rows = await db.query(table);
-      return rows.map((r) => Map<String, dynamic>.from(r)).toList();
-    }
-
     return {
-      'songStats': await dump(DbConstants.tableSongStats),
-      'dayStats': await dump(DbConstants.tableListeningDays),
-      'albumStats': await dump(DbConstants.tableAlbumStats),
-      'playlistStats': await dump(DbConstants.tablePlaylistStats),
+      for (final (key, table, _, _, _) in _backupTables)
+        key: (await db.query(table)).map(Map<String, dynamic>.from).toList(),
     };
   }
 
-  /// Merge-import stats: cumulative counters are ADDED to existing values,
-  /// timestamps take the later value.
+  /// Adds cumulative counters and keeps the latest timestamp.
   Future<void> importMerge(Map<String, dynamic> data) async {
     final db = await DbHelper.instance.database;
     await db.transaction((txn) async {
-      Future<void> mergeCounter(
-        String table,
-        String idCol,
-        List rows,
-        List<String> sumCols,
-        List<String> maxCols,
-      ) async {
-        for (final raw in rows) {
+      for (final (key, table, idColumn, hasListenMs, hasTimestamp)
+          in _backupTables) {
+        final rows = <String, Map<String, dynamic>>{};
+        for (final raw in (data[key] as List?) ?? const []) {
           if (raw is! Map) continue;
           final row = raw.cast<String, dynamic>();
-          final id = row[idCol]?.toString();
+          final id = row[idColumn]?.toString();
           if (id == null || id.isEmpty) continue;
-          final existing = await txn.query(
-            table,
-            where: '$idCol = ?',
-            whereArgs: [id],
-            limit: 1,
-          );
-          if (existing.isEmpty) {
-            await txn.insert(table, row);
-          } else {
-            final cur = existing.first;
-            final update = <String, dynamic>{};
-            for (final c in sumCols) {
-              update[c] = _parseInt(cur[c]) + _parseInt(row[c]);
-            }
-            for (final c in maxCols) {
-              final a = _parseInt(cur[c]);
-              final b = _parseInt(row[c]);
-              update[c] = a > b ? a : b;
-            }
-            await txn.update(
+          // Repeated IDs must see the prior write, including SQLite's type affinity.
+          if (rows.length == 500 || rows.containsKey(id)) {
+            await _mergeStatsChunk(
+              txn,
               table,
-              update,
-              where: '$idCol = ?',
-              whereArgs: [id],
+              idColumn,
+              rows,
+              hasListenMs,
+              hasTimestamp,
             );
+            rows.clear();
           }
+          rows[id] = row;
+        }
+        if (rows.isNotEmpty) {
+          await _mergeStatsChunk(
+            txn,
+            table,
+            idColumn,
+            rows,
+            hasListenMs,
+            hasTimestamp,
+          );
         }
       }
-
-      await mergeCounter(
-        DbConstants.tableSongStats,
-        'songId',
-        (data['songStats'] as List?) ?? const [],
-        ['listenMs', 'playCount'],
-        ['lastPlayedMs'],
-      );
-      await mergeCounter(
-        DbConstants.tableListeningDays,
-        'dayKey',
-        (data['dayStats'] as List?) ?? const [],
-        ['listenMs', 'playCount'],
-        const [],
-      );
-      await mergeCounter(
-        DbConstants.tableAlbumStats,
-        'albumName',
-        (data['albumStats'] as List?) ?? const [],
-        ['playCount'],
-        ['lastPlayedMs'],
-      );
-      await mergeCounter(
-        DbConstants.tablePlaylistStats,
-        'playlistId',
-        (data['playlistStats'] as List?) ?? const [],
-        ['playCount'],
-        ['lastPlayedMs'],
-      );
     });
+  }
+
+  Future<void> _mergeStatsChunk(
+    Transaction txn,
+    String table,
+    String idColumn,
+    Map<String, Map<String, dynamic>> rows,
+    bool hasListenMs,
+    bool hasTimestamp,
+  ) async {
+    final placeholders = List.filled(rows.length, '?').join(',');
+    final existing = {
+      for (final row in await txn.query(
+        table,
+        where: '$idColumn IN ($placeholders)',
+        whereArgs: rows.keys.toList(),
+      ))
+        row[idColumn].toString(): row,
+    };
+    final batch = txn.batch();
+    for (final entry in rows.entries) {
+      final row = entry.value;
+      final current = existing[entry.key];
+      if (current == null) {
+        batch.insert(table, row);
+        continue;
+      }
+      batch.update(
+        table,
+        {
+          'playCount':
+              _parseInt(current['playCount']) + _parseInt(row['playCount']),
+          if (hasListenMs)
+            'listenMs':
+                _parseInt(current['listenMs']) + _parseInt(row['listenMs']),
+          if (hasTimestamp)
+            'lastPlayedMs': max(
+              _parseInt(current['lastPlayedMs']),
+              _parseInt(row['lastPlayedMs']),
+            ),
+        },
+        where: '$idColumn = ?',
+        whereArgs: [entry.key],
+      );
+    }
+    await batch.commit(noResult: true);
   }
 }

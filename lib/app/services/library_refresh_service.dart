@@ -1,7 +1,6 @@
 import 'package:photo_manager/photo_manager.dart';
 
 import '../state/settings_state.dart';
-import 'db/dao/song_dao.dart';
 import 'local_music_service.dart';
 import 'log/log.dart';
 import 'navidrome/navidrome_music_service.dart';
@@ -35,7 +34,6 @@ class LibraryRefreshService {
   final NavidromeMusicService _navidromeService = NavidromeMusicService();
   final NavidromeSourceRepository _navidromeRepo =
       NavidromeSourceRepository.instance;
-  final SongDao _songDao = SongDao();
 
   bool _running = false;
 
@@ -150,19 +148,5 @@ class LibraryRefreshService {
       AppLog.instance.w(_logTag, '静默云端刷新失败', e, s);
       return 0;
     }
-  }
-
-  Future<int> getLocalSongCount() {
-    return _localService.getLocalSongCount();
-  }
-
-  Future<Map<String, int>> getCloudSongCounts() async {
-    final webDavSources = await _webDavRepo.loadSources();
-    final navidromeSources = await _navidromeRepo.loadSources();
-    final countsBySource = await _songDao.countBySourceAll();
-    return {
-      for (final s in webDavSources) s.id: countsBySource[s.id] ?? 0,
-      for (final s in navidromeSources) s.id: countsBySource[s.id] ?? 0,
-    };
   }
 }

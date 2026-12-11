@@ -1,19 +1,15 @@
 import 'dart:async';
 import 'package:nagomusic/app/theme/app_icons.dart';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:signals_flutter/signals_flutter.dart' hide computed;
 
 import '../../app/services/block_list_service.dart';
+import '../../app/services/library_groups.dart';
 import '../../app/services/db/dao/song_dao.dart';
 import '../../app/router/app_page_route.dart';
-import '../../app/state/song_state.dart';
-import '../../app/utils/cache_version_store.dart';
 import '../../app/utils/deferred_page_init_mixin.dart';
-import '../../app/utils/page_cache_store.dart';
-import '../../app/utils/sort_utils.dart';
 import '../../components/common/blocked_management_sheet.dart';
 import '../../components/index.dart';
 import 'library_detail_pages.dart';
@@ -25,36 +21,6 @@ class AlbumsPage extends StatefulWidget {
   State<AlbumsPage> createState() => _AlbumsPageState();
 }
 
-// Exposed so the app-wide warm-up path can pre-compute the default grouping
-// while the user is still on Home / Songs. Keep in sync with _AlbumsPageState.
-const String albumsCacheScope = 'albums_groups';
-const String albumsPrefsSortMode = 'albums_sort_mode_v1';
-const String albumsPrefsSortAscending = 'albums_sort_ascending_v1';
-const String albumsPrefsBlockedAlbums = 'blocked_albums_v1';
-const String albumsDefaultSortMode = 'name';
-const bool albumsDefaultAscending = true;
-
-String albumsCacheKeyForVersion({
-  required int songVersion,
-  required String sortMode,
-  required bool ascending,
-  required List<String> blockedSorted,
-}) {
-  return 'songv:$songVersion|$sortMode|${ascending ? 1 : 0}|${blockedSorted.join(',')}';
-}
-
-class AlbumGroup {
-  final String name;
-  final int songCount;
-  final SongEntity representative;
-
-  const AlbumGroup({
-    required this.name,
-    required this.songCount,
-    required this.representative,
-  });
-}
-
 class _AlbumsPageState extends State<AlbumsPage>
     with SignalsMixin, DeferredPageInitMixin {
   static const String _prefsSortMode = albumsPrefsSortMode;
@@ -62,13 +28,11 @@ class _AlbumsPageState extends State<AlbumsPage>
   static const String _prefsGridColumns = 'albums_grid_columns_v1';
   static const String _prefsShowBlockedEntry = 'albums_show_blocked_entry_v1';
   static const String _prefsBlockedAlbums = albumsPrefsBlockedAlbums;
-  static const String _cacheScope = albumsCacheScope;
 
-  final SongDao _songDao = SongDao();
   final ScrollController _gridController = ScrollController();
   final ScrollController _yearController = ScrollController();
-  final PageCacheStore _cacheStore = PageCacheStore.instance;
 
+  int _loadGeneration = 0;
   late final _loading = createSignal(true);
   late final _groups = createSignal<List<AlbumGroup>>([]);
   late final _sortMode = createSignal('name');
@@ -166,87 +130,20 @@ class _AlbumsPageState extends State<AlbumsPage>
   }
 
   Future<void> _load() async {
+    final generation = ++_loadGeneration;
     _loading.value = true;
-    final songs = await _songDao.fetchAllCached();
-    final blockedSorted = _blockedAlbums.value.toList()..sort();
-    final songVersion = CacheVersionStore.instance.getVersion(
-      SongDao.cacheVersionScope,
+    final groups = await LibraryGroups.albums(
+      _sortMode.value,
+      _ascending.value,
+      _blockedAlbums.value,
     );
-    final cacheKey = albumsCacheKeyForVersion(
-      songVersion: songVersion,
-      sortMode: _sortMode.value,
-      ascending: _ascending.value,
-      blockedSorted: blockedSorted,
-    );
-    final cached = _cacheStore.get<List<AlbumGroup>>(_cacheScope, cacheKey);
-
-    if (cached != null) {
-      _groups.value = cached
-          .map(
-            (g) => AlbumGroup(
-              name: g.name,
-              songCount: g.songCount,
-              representative: g.representative,
-            ),
-          )
-          .toList();
-      _loading.value = false;
-      return;
-    }
-
-    final groups = await compute(buildAlbumGroups, {
-      'songs': songs.map((e) => e.toMap()).toList(),
-      'blocked': blockedSorted,
-      'sortMode': _sortMode.value,
-      'ascending': _ascending.value,
-    });
-
-    if (!mounted) return;
-    final mapped = groups
-        .map(
-          (e) => AlbumGroup(
-            name: e['name'] as String,
-            songCount: e['songCount'] as int,
-            representative: SongEntity.fromMap(
-              (e['representative'] as Map).cast<String, dynamic>(),
-            ),
-          ),
-        )
-        .toList();
-    _cacheStore.set(_cacheScope, cacheKey, mapped);
-    _groups.value = mapped;
+    if (!mounted || generation != _loadGeneration) return;
+    _groups.value = groups.toList();
     _loading.value = false;
   }
 
-  void _sortGroups(List<AlbumGroup> groups) {
-    int yearOf(AlbumGroup g) {
-      final ms = g.representative.fileModifiedMs;
-      if (ms == null || ms <= 0) return 0;
-      return DateTime.fromMillisecondsSinceEpoch(ms).year;
-    }
-
-    int compare(AlbumGroup a, AlbumGroup b) {
-      if (_sortMode.value == 'songCount') {
-        return a.songCount.compareTo(b.songCount);
-      }
-      if (_sortMode.value == 'artist') {
-        final aa = primaryArtistLabel(a.representative.artist);
-        final bb = primaryArtistLabel(b.representative.artist);
-        return pinyinKey(aa).compareTo(pinyinKey(bb));
-      }
-      if (_sortMode.value == 'year') {
-        return yearOf(a).compareTo(yearOf(b));
-      }
-      return pinyinKey(a.name).compareTo(pinyinKey(b.name));
-    }
-
-    sortGroupsWithUnknownFirst<AlbumGroup>(
-      groups,
-      compare: compare,
-      ascending: _ascending.value,
-      isUnknown: _sortMode.value == 'year' ? null : (g) => g.name == '未知专辑',
-    );
-  }
+  void _sortGroups(List<AlbumGroup> groups) =>
+      sortAlbums(groups, _sortMode.value, _ascending.value);
 
   void _showSortSheet() {
     showModalBottomSheet(
@@ -438,7 +335,15 @@ class _AlbumsPageState extends State<AlbumsPage>
                 ),
               ),
             SliverPadding(
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 160),
+              padding: EdgeInsets.fromLTRB(
+                12,
+                0,
+                12,
+                AppPageScaffold.scrollableBottomPadding(
+                  context,
+                  hasBottomNav: true,
+                ),
+              ),
               sliver: SliverGrid(
                 delegate: SliverChildBuilderDelegate((context, index) {
                   final g = _groups.value[index];
@@ -647,7 +552,15 @@ class _AlbumsPageState extends State<AlbumsPage>
                         );
                       return ListView.builder(
                         controller: _yearController,
-                        padding: const EdgeInsets.fromLTRB(16, 16, 16, 80),
+                        padding: EdgeInsets.fromLTRB(
+                          16,
+                          16,
+                          16,
+                          AppPageScaffold.scrollableBottomPadding(
+                            context,
+                            hasBottomNav: true,
+                          ),
+                        ),
                         itemCount: headerCount + years.length,
                         itemBuilder: (context, index) {
                           if (headerCount == 1 && index == 0) {
@@ -786,62 +699,4 @@ class _AlbumsPageState extends State<AlbumsPage>
       onBottomNavTap: (index) => navigateToPrimaryDestination(context, index),
     );
   }
-}
-
-List<Map<String, dynamic>> buildAlbumGroups(Map<String, dynamic> payload) {
-  final rawSongs = (payload['songs'] as List).cast<Map>();
-  final blocked = (payload['blocked'] as List).cast<String>().toSet();
-  final sortMode = (payload['sortMode'] as String?) ?? 'name';
-  final ascending = payload['ascending'] == true;
-  final map = <String, List<Map<String, dynamic>>>{};
-  for (final raw in rawSongs) {
-    final albumRaw = (raw['album']?.toString() ?? '').trim();
-    final key = albumRaw.isEmpty ? '未知专辑' : albumRaw;
-    map.putIfAbsent(key, () => []).add(raw.cast<String, dynamic>());
-  }
-  final groups = map.entries
-      .where((e) => !blocked.contains(e.key))
-      .map(
-        (e) => {
-          'name': e.key,
-          'songCount': e.value.length,
-          'representative': e.value.first,
-        },
-      )
-      .toList();
-
-  int yearOf(Map<String, dynamic> g) {
-    final rep = g['representative'] as Map<String, dynamic>;
-    final ms = rep['fileModifiedMs'];
-    final value = ms is int ? ms : int.tryParse(ms?.toString() ?? '') ?? 0;
-    if (value <= 0) return 0;
-    return DateTime.fromMillisecondsSinceEpoch(value).year;
-  }
-
-  int compare(Map<String, dynamic> a, Map<String, dynamic> b) {
-    if (sortMode == 'songCount') {
-      return (a['songCount'] as int).compareTo(b['songCount'] as int);
-    }
-    if (sortMode == 'artist') {
-      final repA = a['representative'] as Map<String, dynamic>;
-      final repB = b['representative'] as Map<String, dynamic>;
-      final aa = primaryArtistLabel(repA['artist']?.toString() ?? '');
-      final bb = primaryArtistLabel(repB['artist']?.toString() ?? '');
-      return pinyinKey(aa).compareTo(pinyinKey(bb));
-    }
-    if (sortMode == 'year') {
-      return yearOf(a).compareTo(yearOf(b));
-    }
-    return pinyinKey(
-      a['name'] as String,
-    ).compareTo(pinyinKey(b['name'] as String));
-  }
-
-  sortGroupsWithUnknownFirst<Map<String, dynamic>>(
-    groups,
-    compare: compare,
-    ascending: ascending,
-    isUnknown: sortMode == 'year' ? null : (g) => g['name'] == '未知专辑',
-  );
-  return groups;
 }

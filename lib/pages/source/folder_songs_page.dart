@@ -425,9 +425,12 @@ class _FolderSongsPageState extends State<FolderSongsPage>
                 : null,
             itemCount: songs.length,
             itemExtent: _itemExtent,
-            bottomInset:
-                MediaQuery.viewPaddingOf(context).bottom +
-                (multiSelect.value ? 160 : 80),
+            bottomInset: AppPageScaffold.scrollableBottomPadding(
+              context,
+              hasBottomNav: !multiSelect.value,
+              showMiniPlayer: !multiSelect.value,
+              minPadding: multiSelect.value ? 160 : 24,
+            ),
             itemBuilder: (context, index) {
               final song = songs[index];
               final isPlaying = song.id == currentId;

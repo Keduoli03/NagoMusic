@@ -40,6 +40,9 @@ class AppPlayerState {
   // Singleton pattern to be easily accessible, but also can be instantiated if needed
   static final AppPlayerState instance = AppPlayerState._internal();
 
+  @visibleForTesting
+  AppPlayerState.forTest() : this._internal();
+
   AppPlayerState._internal() {
     _initListeners();
   }

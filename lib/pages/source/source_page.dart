@@ -92,21 +92,18 @@ class _SourcePageState extends State<SourcePage> with SignalsMixin {
 
   late final _localSongCount = createSignal(0);
   late final _webDavConfigs = createSignal<List<WebDavSource>>([]);
-  late final _webDavSongCounts = createSignal<Map<String, int>>({});
   late final _navidromeConfigs = createSignal<List<NavidromeSource>>([]);
-  late final _navidromeSongCounts = createSignal<Map<String, int>>({});
   late final _cloudDriveConfigs = createSignal<List<CloudDriveSource>>([]);
-  late final _cloudDriveSongCounts = createSignal<Map<String, int>>({});
+  int _sourceLoadGeneration = 0;
+  late final _songCounts = createSignal<Map<String, int>>({});
   late final _disabledSourceIds = createSignal<Set<String>>({});
 
   late final _sources = computed<List<SourceItem>>(() {
     final localCount = _localSongCount.value;
     final webdavConfigs = _webDavConfigs.value;
-    final webdavCounts = _webDavSongCounts.value;
     final navidromeConfigs = _navidromeConfigs.value;
-    final navidromeCounts = _navidromeSongCounts.value;
     final cloudDriveConfigs = _cloudDriveConfigs.value;
-    final cloudDriveCounts = _cloudDriveSongCounts.value;
+    final counts = _songCounts.value;
     final disabledSourceIds = _disabledSourceIds.value;
     return [
       SourceItem(
@@ -121,7 +118,7 @@ class _SourcePageState extends State<SourcePage> with SignalsMixin {
           id: s.id,
           name: s.name.trim().isNotEmpty ? s.name.trim() : 'WebDAV',
           type: SourceType.webdav,
-          songCount: webdavCounts[s.id] ?? 0,
+          songCount: counts[s.id] ?? 0,
           enabled: !disabledSourceIds.contains(s.id),
         ),
       ),
@@ -130,7 +127,7 @@ class _SourcePageState extends State<SourcePage> with SignalsMixin {
           id: s.id,
           name: s.name.trim().isNotEmpty ? s.name.trim() : 'Navidrome',
           type: SourceType.navidrome,
-          songCount: navidromeCounts[s.id] ?? 0,
+          songCount: counts[s.id] ?? 0,
           enabled: !disabledSourceIds.contains(s.id),
         ),
       ),
@@ -141,7 +138,7 @@ class _SourcePageState extends State<SourcePage> with SignalsMixin {
               ? s.name.trim()
               : s.provider.displayName,
           type: SourceType.cloudDrive,
-          songCount: cloudDriveCounts[s.id] ?? 0,
+          songCount: counts[s.id] ?? 0,
           enabled: !disabledSourceIds.contains(s.id),
         ),
       ),
@@ -180,10 +177,7 @@ class _SourcePageState extends State<SourcePage> with SignalsMixin {
     final disabledSourceIds = await _visibilityRepo.loadDisabledSourceIds();
     if (!mounted) return;
     _disabledSourceIds.value = disabledSourceIds;
-    await _loadLocalCount();
-    await _loadWebDavSourcesAndCounts();
-    await _loadNavidromeSourcesAndCounts();
-    await _loadCloudDriveSourcesAndCounts();
+    await _loadSources();
   }
 
   Future<void> _setSourceEnabled(SourceItem source, bool enabled) async {
@@ -228,49 +222,28 @@ class _SourcePageState extends State<SourcePage> with SignalsMixin {
     _localSongCount.value = count;
   }
 
-  Future<void> _loadWebDavSourcesAndCounts() async {
-    final sources = await _webDavRepo.loadSources();
-    final entries = await Future.wait(
-      sources.map(
-        (s) async =>
-            MapEntry<String, int>(s.id, await _songDao.countBySource(s.id)),
-      ),
-    );
-    final counts = {for (final e in entries) e.key: e.value};
-    if (!mounted) return;
-    _webDavConfigs.value = sources;
-    _webDavSongCounts.value = counts;
-  }
-
-  Future<void> _loadNavidromeSourcesAndCounts() async {
-    final sources = await _navidromeRepo.loadSources();
-    final entries = await Future.wait(
-      sources.map(
-        (s) async =>
-            MapEntry<String, int>(s.id, await _songDao.countBySource(s.id)),
-      ),
-    );
-    final counts = {for (final e in entries) e.key: e.value};
-    if (!mounted) return;
-    _navidromeConfigs.value = sources;
-    _navidromeSongCounts.value = counts;
-  }
-
-  Future<void> _loadCloudDriveSourcesAndCounts() async {
-    final sources = await _cloudDriveRepo.loadSources();
-    final entries = await Future.wait(
-      sources.map(
-        (source) async => MapEntry<String, int>(
-          source.id,
-          await _songDao.countBySource(source.id),
-        ),
-      ),
-    );
-    if (!mounted) return;
-    _cloudDriveConfigs.value = sources;
-    _cloudDriveSongCounts.value = {
-      for (final entry in entries) entry.key: entry.value,
-    };
+  Future<void> _loadSources() async {
+    final generation = ++_sourceLoadGeneration;
+    final (webDav, navidrome, cloudDrive) = await (
+      _webDavRepo.loadSources(),
+      _navidromeRepo.loadSources(),
+      _cloudDriveRepo.loadSources(),
+    ).wait;
+    if (!mounted || generation != _sourceLoadGeneration) return;
+    final counts = await _songDao.countBySources([
+      'local',
+      ...webDav.map((source) => source.id),
+      ...navidrome.map((source) => source.id),
+      ...cloudDrive.map((source) => source.id),
+    ]);
+    if (!mounted || generation != _sourceLoadGeneration) return;
+    batch(() {
+      _localSongCount.value = counts['local'] ?? 0;
+      _webDavConfigs.value = webDav;
+      _navidromeConfigs.value = navidrome;
+      _cloudDriveConfigs.value = cloudDrive;
+      _songCounts.value = counts;
+    });
   }
 
   ValueNotifier<_ScanProgress> _notifierFor(SourceItem source) {
@@ -488,7 +461,7 @@ class _SourcePageState extends State<SourcePage> with SignalsMixin {
       return;
     }
 
-    await _loadWebDavSourcesAndCounts();
+    await _loadSources();
     if (!mounted) return;
     notifier.value = _ScanProgress(
       processed: result.processed,
@@ -583,7 +556,7 @@ class _SourcePageState extends State<SourcePage> with SignalsMixin {
       return;
     }
 
-    await _loadNavidromeSourcesAndCounts();
+    await _loadSources();
     if (!mounted) return;
     notifier.value = _ScanProgress(
       processed: result.processed,
@@ -679,7 +652,7 @@ class _SourcePageState extends State<SourcePage> with SignalsMixin {
       AppToast.show(context, '已取消扫描');
       return;
     }
-    await _loadCloudDriveSourcesAndCounts();
+    await _loadSources();
     if (!mounted) return;
     notifier.value = _ScanProgress(
       processed: result.processed,
@@ -728,7 +701,7 @@ class _SourcePageState extends State<SourcePage> with SignalsMixin {
     );
     if (!mounted) return;
     if (changed == true) {
-      await _loadWebDavSourcesAndCounts();
+      await _loadSources();
     }
   }
 
@@ -751,7 +724,7 @@ class _SourcePageState extends State<SourcePage> with SignalsMixin {
     );
     if (!mounted) return;
     if (changed == true) {
-      await _loadNavidromeSourcesAndCounts();
+      await _loadSources();
     }
   }
 
@@ -769,7 +742,7 @@ class _SourcePageState extends State<SourcePage> with SignalsMixin {
       buildAppPageRoute((_) => CloudDriveEditPage(source: raw!)),
     );
     if (!mounted) return;
-    if (changed == true) await _loadCloudDriveSourcesAndCounts();
+    if (changed == true) await _loadSources();
   }
 
   Future<void> _openSourceAdd() async {
@@ -834,7 +807,12 @@ class _SourcePageState extends State<SourcePage> with SignalsMixin {
           final navidromeSources = _navidromeSourceItems.value;
           final cloudDriveSources = _cloudDriveSourceItems.value;
           return ListView(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 160),
+            padding: EdgeInsets.fromLTRB(
+              16,
+              12,
+              16,
+              AppPageScaffold.scrollableBottomPadding(context),
+            ),
             children: [
               if (localSources.isNotEmpty)
                 SourceSectionCard(

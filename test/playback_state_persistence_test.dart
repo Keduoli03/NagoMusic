@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -36,6 +37,42 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
+  test(
+    'restores a large legacy queue by song ID after filtering invalid entries',
+    () async {
+      final songs = List.generate(2000, (index) => _song('song-$index'));
+      final raw = jsonEncode([
+        _song('invalid').copyWith(uri: '').toMap(),
+        ...songs.map((song) => song.toMap()),
+      ]);
+      expect(raw.length, greaterThan(256 * 1024));
+      SharedPreferences.setMockInitialValues({
+        PlaybackStatePersistence.prefsQueueKey: raw,
+        PlaybackStatePersistence.prefsIndexKey: 1,
+        PlaybackStatePersistence.prefsSongIdKey: songs.last.id,
+        PlaybackStatePersistence.prefsPositionKey: 42000,
+        PlaybackStatePersistence.prefsWasPlayingKey: true,
+      });
+      final persistence = _persistence(
+        queue: [],
+        index: -1,
+        mode: PlaybackMode.loop,
+        playing: false,
+        songId: null,
+      );
+
+      final restored = (await persistence.read())!;
+      expect(
+        restored.queue.map((song) => song.id),
+        songs.map((song) => song.id),
+      );
+      expect(restored.index, songs.length - 1);
+      expect(restored.currentSong.id, songs.last.id);
+      expect(restored.position, const Duration(seconds: 42));
+      expect(restored.wasPlaying, isTrue);
+    },
+  );
+
   test('persist 后 read 能还原同一会话', () async {
     final queue = [_song('s1'), _song('s2')];
     final p = _persistence(
@@ -68,6 +105,26 @@ void main() {
     );
     await p.persistNow();
     expect(await p.read(), isNull);
+  });
+
+  test('同一列表替换歌曲后，下次保存写入新元数据', () async {
+    final queue = [_song('s1')];
+    final p = _persistence(
+      queue: queue,
+      index: 0,
+      mode: PlaybackMode.loop,
+      playing: false,
+      songId: 's1',
+    );
+    await p.persistNow();
+
+    queue[0] = queue[0].copyWith(title: '更新后的标题');
+    await p.persistNow();
+    expect((await p.read())!.queue.single.title, '更新后的标题');
+
+    await p.clear();
+    await p.persistNow();
+    expect((await p.read())!.queue.single.title, '更新后的标题');
   });
 
   test('切歌发生在写入期间时，保存的歌曲和进度属于同一快照', () async {

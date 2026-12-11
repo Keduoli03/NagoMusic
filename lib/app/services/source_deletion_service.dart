@@ -1,8 +1,7 @@
-import 'dart:convert';
-
 import 'package:media_cache/media_cache.dart';
 
 import '../state/song_state.dart';
+import '../utils/song_request_headers.dart';
 import 'artwork_cache_helper.dart';
 import 'cloud_drive/cloud_drive_music_service.dart';
 import 'db/dao/song_dao.dart';
@@ -77,7 +76,9 @@ class SourceDeletionService {
         headers = const {};
       }
     } else {
-      headers = _headersFromSong(song);
+      headers =
+          (decodeSongRequestHeaders(song.headersJson) ??
+          const <String, String>{});
     }
     await _audioCache.removeCachedFiles(
       uri: uri,
@@ -87,19 +88,5 @@ class SourceDeletionService {
       uri: uri,
       headers: headers.isEmpty ? null : headers,
     );
-  }
-
-  Map<String, String> _headersFromSong(SongEntity song) {
-    final raw = (song.headersJson ?? '').trim();
-    if (raw.isEmpty) return const {};
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is Map) {
-        return decoded.map(
-          (key, value) => MapEntry(key.toString(), value.toString()),
-        );
-      }
-    } catch (_) {}
-    return const {};
   }
 }

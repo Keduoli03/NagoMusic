@@ -15,14 +15,13 @@ import 'app/services/lyrico/lyrico_plugin_manager.dart';
 import 'app/startup/library_warmup_service.dart';
 import 'app/state/settings_state.dart';
 import 'app/services/media_notification_service.dart';
-import 'app/services/db/dao/song_dao.dart';
 
 Future<void> main() => runGuardedApp(_startApp);
 
 // runZonedGuarded 要能兜住 framework 的异步异常，binding 就必须在它的 zone
 // 内部初始化——所以这里是 _startApp 的第一行，而不是 main 的第一行。
 Future<void> _startApp() async {
-  WidgetsFlutterBinding.ensureInitialized();
+  final binding = WidgetsFlutterBinding.ensureInitialized();
   // 必须是 ensureInitialized() 之后第一件事：PlayerService._init() 会调
   // AppCacheSettings.ensureLoaded()，而 PlayerService.instance 是懒单例，
   // 可能在 main 里很早就被构造出来（比如下面的 MediaNotificationService.init()）。
@@ -61,13 +60,11 @@ Future<void> _startApp() async {
   FlutterDisplayMode.setHighRefreshRate();
   Haptics.init();
   MediaNotificationService.init();
-  //   - fetchAllCached() populates SongDao's static cache; every library
-  //     page hits this the moment it initialises.
-  BiliCollectionService.instance.ensureLoaded();
-  LyricoPluginManager.instance.ensureLoaded();
-  SongDao().fetchAllCached();
-  // Pre-compute Albums/Artists groupings in the background so opening those
-  // library pages from "我的" is instant instead of triggering a
-  // fresh isolate spawn.
-  LibraryWarmupService.scheduleAppStartWarmup();
+  unawaited(
+    binding.waitUntilFirstFrameRasterized.then((_) {
+      unawaited(BiliCollectionService.instance.ensureLoaded());
+      unawaited(LyricoPluginManager.instance.ensureLoaded());
+      LibraryWarmupService.scheduleAppStartWarmup();
+    }),
+  );
 }

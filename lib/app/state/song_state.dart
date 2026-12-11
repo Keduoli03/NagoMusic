@@ -67,34 +67,35 @@ class SongEntity {
     };
   }
 
-  factory SongEntity.fromMap(Map<String, dynamic> map) {
-    int? parseInt(dynamic v) {
-      if (v is int) return v;
-      return int.tryParse(v?.toString() ?? '');
-    }
+  static int? _readInt(Object? value) => switch (value) {
+    null => null,
+    int number => number,
+    _ => int.tryParse(value.toString()),
+  };
 
-    return SongEntity(
-      id: (map['id'] ?? '').toString(),
-      title: (map['title'] ?? '未知标题').toString(),
-      artist: (map['artist'] ?? '未知艺术家').toString(),
-      album: map['album']?.toString(),
-      uri: map['uri']?.toString(),
-      isLocal: map['isLocal'] == true || map['isLocal'] == 1,
-      headersJson: map['headersJson']?.toString(),
-      durationMs: parseInt(map['durationMs']),
-      bitrate: parseInt(map['bitrate']),
-      sampleRate: parseInt(map['sampleRate']),
-      fileSize: parseInt(map['fileSize']),
-      format: map['format']?.toString(),
-      sourceId: map['sourceId']?.toString(),
-      fileModifiedMs: parseInt(map['fileModifiedMs']),
-      localCoverPath: map['localCoverPath']?.toString(),
-      localAssetId: map['localAssetId']?.toString(),
-      tagsParsed: map['tagsParsed'] == true || map['tagsParsed'] == 1,
-      trackNumber: parseInt(map['trackNumber']),
-      discNumber: parseInt(map['discNumber']),
-    );
-  }
+  static bool _readFlag(Object? value) => value == true || value == 1;
+
+  factory SongEntity.fromMap(Map<String, dynamic> map) => SongEntity(
+    id: (map['id'] ?? '').toString(),
+    title: (map['title'] ?? '未知标题').toString(),
+    artist: (map['artist'] ?? '未知艺术家').toString(),
+    album: map['album']?.toString(),
+    uri: map['uri']?.toString(),
+    isLocal: _readFlag(map['isLocal']),
+    headersJson: map['headersJson']?.toString(),
+    durationMs: _readInt(map['durationMs']),
+    bitrate: _readInt(map['bitrate']),
+    sampleRate: _readInt(map['sampleRate']),
+    fileSize: _readInt(map['fileSize']),
+    format: map['format']?.toString(),
+    sourceId: map['sourceId']?.toString(),
+    fileModifiedMs: _readInt(map['fileModifiedMs']),
+    localCoverPath: map['localCoverPath']?.toString(),
+    localAssetId: map['localAssetId']?.toString(),
+    tagsParsed: _readFlag(map['tagsParsed']),
+    trackNumber: _readInt(map['trackNumber']),
+    discNumber: _readInt(map['discNumber']),
+  );
 
   SongEntity copyWith({
     String? id,

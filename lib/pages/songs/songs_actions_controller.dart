@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:media_cache/media_cache.dart';
 
 import '../../app/services/artwork_cache_helper.dart';
@@ -7,6 +5,7 @@ import '../../app/services/db/dao/song_dao.dart';
 import '../../app/services/lyrics/lyrics_repository.dart';
 import '../../app/services/player_service.dart';
 import '../../app/state/song_state.dart';
+import '../../app/utils/song_request_headers.dart';
 
 class SongsScrapeBatchResult {
   final int total;
@@ -19,7 +18,7 @@ class SongsActionsController {
   final SongDao _songDao;
   final LyricsRepository _lyricsRepo;
   final AudioCacheService _audioCache;
-  final PlayerService _playerService;
+  final PlayerService? _playerService;
 
   SongsActionsController({
     SongDao? songDao,
@@ -29,7 +28,7 @@ class SongsActionsController {
   }) : _songDao = songDao ?? SongDao(),
        _lyricsRepo = lyricsRepository ?? LyricsRepository(),
        _audioCache = audioCache ?? AudioCacheService.instance,
-       _playerService = playerService ?? PlayerService.instance;
+       _playerService = playerService;
 
   Future<bool> addSelectedToPlaylist({
     required Future<bool?> Function(List<String> songIds) openDialog,
@@ -64,7 +63,7 @@ class SongsActionsController {
     final ids = songsToRemove.map((s) => s.id).toList(growable: false);
 
     final removedCount = await _songDao.deleteByIds(ids);
-    await _playerService.removeSongsById(ids);
+    await (_playerService ?? PlayerService.instance).removeSongsById(ids);
     await onSongsRemoved(songsToRemove);
 
     var processed = 0;
@@ -92,49 +91,55 @@ class SongsActionsController {
   Future<SongsScrapeBatchResult> scrapeSongs({
     required List<SongEntity> songs,
     required Future<void> Function(int done, int success, int total) onProgress,
-    required Future<void> Function(SongEntity updatedSong) onSongUpdated,
+    required void Function(SongEntity original, SongEntity updated)
+    onSongUpdated,
   }) async {
     if (songs.isEmpty) {
       return const SongsScrapeBatchResult(total: 0, success: 0);
     }
 
-    var nextIndex = 0;
     var done = 0;
     var success = 0;
-    final workerCount = songs.length < 4 ? songs.length : 4;
+    const batchSize = 16;
+    for (var start = 0; start < songs.length; start += batchSize) {
+      final end = (start + batchSize).clamp(0, songs.length);
+      final completed = <(SongEntity, SongEntity?)>[];
+      var next = start;
 
-    Future<void> worker() async {
-      while (true) {
-        final idx = nextIndex;
-        if (idx >= songs.length) return;
-        nextIndex += 1;
-        final song = songs[idx];
-        SongEntity? updated;
-        try {
-          updated = await scrapeOneSong(song);
-        } catch (_) {
-          updated = null;
+      Future<void> worker() async {
+        while (next < end) {
+          final song = songs[next++];
+          SongEntity? updated;
+          try {
+            updated = await scrapeOneSong(song);
+          } catch (_) {}
+          completed.add((song, updated));
         }
+      }
 
+      await Future.wait(
+        List.generate((end - start).clamp(1, 4), (_) => worker()),
+      );
+      final updates = [for (final (_, updated) in completed) ?updated];
+      if (updates.isNotEmpty) await _songDao.saveSongs(updates);
+      for (final (original, updated) in completed) {
         if (updated != null) {
-          await _songDao.upsertSongs([updated]);
-          await onSongUpdated(updated);
-          success += 1;
+          onSongUpdated(original, updated);
+          success++;
         }
-        done += 1;
-        await onProgress(done, success, songs.length);
+        await onProgress(++done, success, songs.length);
       }
     }
-
-    final workers = List.generate(workerCount, (_) => worker());
-    await Future.wait(workers);
     return SongsScrapeBatchResult(total: songs.length, success: success);
   }
 
   Future<SongEntity?> scrapeOneSong(SongEntity song) async {
     final uri = (song.uri ?? '').trim();
     if (uri.isEmpty) return null;
-    final headers = song.isLocal ? null : _headersFromSong(song);
+    final headers = song.isLocal
+        ? null
+        : (decodeSongRequestHeaders(song.headersJson) ??
+              const <String, String>{});
     final result = song.isLocal
         ? await TagProbeService.instance.probeSong(
             uri: uri,
@@ -166,8 +171,7 @@ class SongsActionsController {
       await _lyricsRepo.saveLrcToCache(song.id, lyrics, overwrite: false);
     }
 
-    final updated = SongEntity(
-      id: song.id,
+    return song.copyWith(
       title: (result.title ?? '').trim().isNotEmpty
           ? result.title!.trim()
           : song.title,
@@ -177,48 +181,14 @@ class SongsActionsController {
       album: (result.album ?? '').trim().isNotEmpty
           ? result.album!.trim()
           : song.album,
-      uri: song.uri,
-      isLocal: song.isLocal,
-      headersJson: song.headersJson,
       durationMs: result.durationMs ?? song.durationMs,
       bitrate: result.bitrate ?? song.bitrate,
       sampleRate: result.sampleRate ?? song.sampleRate,
       fileSize: result.fileSize ?? song.fileSize,
       format: result.format ?? song.format,
-      sourceId: song.sourceId,
-      fileModifiedMs: song.fileModifiedMs,
       localCoverPath: coverPath,
-      localAssetId: song.localAssetId,
       tagsParsed: true,
     );
-
-    final hasChanges =
-        updated.title != song.title ||
-        updated.artist != song.artist ||
-        updated.album != song.album ||
-        updated.durationMs != song.durationMs ||
-        updated.bitrate != song.bitrate ||
-        updated.sampleRate != song.sampleRate ||
-        updated.fileSize != song.fileSize ||
-        updated.format != song.format ||
-        updated.localCoverPath != song.localCoverPath ||
-        updated.tagsParsed != song.tagsParsed;
-    if (!hasChanges) return updated;
-    return updated;
-  }
-
-  Map<String, String> _headersFromSong(SongEntity song) {
-    final raw = (song.headersJson ?? '').trim();
-    if (raw.isEmpty) return const {};
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is Map) {
-        return decoded.map(
-          (key, value) => MapEntry(key.toString(), value.toString()),
-        );
-      }
-    } catch (_) {}
-    return const {};
   }
 
   bool _isMeaningfulTitle(String title) {
@@ -236,15 +206,15 @@ class SongsActionsController {
   }
 
   Future<bool> _shouldSkipTagProbe(SongEntity song) async {
-    final hasBasics =
-        _isMeaningfulTitle(song.title) &&
-        _isMeaningfulArtist(song.artist) &&
-        (song.album ?? '').trim().isNotEmpty;
-    final hasDuration = (song.durationMs ?? 0) > 0;
-    final hasCover = (song.localCoverPath ?? '').trim().isNotEmpty;
-    final hasLyrics = await _lyricsRepo.hasCachedLrc(song.id);
-    final hasExtras = hasCover || hasLyrics || hasDuration;
-    return song.tagsParsed && hasBasics && hasExtras;
+    if (!song.tagsParsed ||
+        !_isMeaningfulTitle(song.title) ||
+        !_isMeaningfulArtist(song.artist) ||
+        (song.album ?? '').trim().isEmpty) {
+      return false;
+    }
+    return (song.localCoverPath ?? '').trim().isNotEmpty ||
+        (song.durationMs ?? 0) > 0 ||
+        await _lyricsRepo.hasCachedLrc(song.id);
   }
 
   Future<void> _cleanupSongCaches(
@@ -262,7 +232,9 @@ class SongsActionsController {
 
     final uri = (song.uri ?? '').trim();
     if (song.isLocal || uri.isEmpty || !uri.startsWith('http')) return;
-    final headers = _headersFromSong(song);
+    final headers =
+        (decodeSongRequestHeaders(song.headersJson) ??
+        const <String, String>{});
     await _audioCache.removeCachedFiles(
       uri: uri,
       headers: headers.isEmpty ? null : headers,

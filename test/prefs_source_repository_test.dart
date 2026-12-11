@@ -28,6 +28,22 @@ void main() {
   });
 
   group('shared prefs-backed CRUD', () {
+    test(
+      'indexed reads preserve first match and reflect saves and removals',
+      () async {
+        final repo = NavidromeSourceRepository.instance;
+        await repo.saveSources([
+          _navidrome,
+          _navidrome.copyWith(name: 'Duplicate'),
+        ]);
+        expect((await repo.findById(_navidrome.id))?.name, 'Home');
+        await repo.upsert(_navidrome.copyWith(name: 'Renamed'));
+        expect((await repo.findById(_navidrome.id))?.name, 'Renamed');
+        await repo.removeById(_navidrome.id);
+        expect(await repo.findById(_navidrome.id), isNull);
+      },
+    );
+
     test('round-trips navidrome sources', () async {
       final repo = NavidromeSourceRepository.instance;
       expect(await repo.loadSources(), isEmpty);

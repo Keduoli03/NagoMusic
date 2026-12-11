@@ -26,8 +26,8 @@ class PlaylistsActionsController {
   /// 抽成静态纯函数，不用起数据库就能覆盖边界情况。
   ///
   /// 返回 null 表示这次拖拽不合法（越界，或试图拖动"我喜欢"），调用方应放弃这次操作。
-  static List<PlaylistEntity>? reorderList({
-    required List<PlaylistEntity> current,
+  static List<T>? reorderList<T extends PlaylistSummary>({
+    required List<T> current,
     required int oldIndex,
     required int newIndex,
   }) {
@@ -49,7 +49,7 @@ class PlaylistsActionsController {
   }
 
   /// 把非收藏歌单的当前顺序落库；"我喜欢"不参与，由 service 端固定置顶。
-  Future<void> reorderPlaylists(List<PlaylistEntity> orderedList) {
+  Future<void> reorderPlaylists(List<PlaylistSummary> orderedList) {
     return _service.reorderPlaylists(
       orderedList.where((p) => !p.isFavorite).map((p) => p.id).toList(),
     );

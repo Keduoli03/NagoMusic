@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../state/player_state.dart';
@@ -29,6 +30,7 @@ class PlaybackStatePersistence {
 
   static const Duration _playingPersistInterval = Duration(seconds: 5);
   static const Duration _idlePersistDelay = Duration(milliseconds: 200);
+  static const int _backgroundDecodeThreshold = 256 * 1024;
 
   /// 正在恢复会话（恢复期间不落盘，避免把中间态写进去）。
   final bool Function() isRestoring;
@@ -45,13 +47,10 @@ class PlaybackStatePersistence {
 
   Timer? _persistTimer;
   Future<void>? _pendingWrite;
+  List<SongEntity> _encodedQueue = const [];
+  String _encodedQueueJson = '';
+  String? _writtenQueueJson;
   DateTime _lastPersistTime = DateTime.fromMillisecondsSinceEpoch(0);
-  List<SongEntity>? _lastPersistedQueue;
-  int? _lastPersistedIndex;
-  String? _lastPersistedMode;
-  bool? _lastPersistedWasPlaying;
-  String? _lastPersistedSongId;
-  int? _lastPersistedPositionMs;
 
   PlaybackStatePersistence({
     required this.isRestoring,
@@ -63,7 +62,7 @@ class PlaybackStatePersistence {
     required this.positionForPersistence,
   });
 
-  /// 调度一次持久化：播放中按 1 秒节流，空闲 200ms 防抖，恢复会话期间跳过。
+  /// 调度一次持久化：播放中按 5 秒节流，空闲 200ms 防抖，恢复会话期间跳过。
   void schedule({bool immediate = false}) {
     if (isRestoring()) return;
 
@@ -109,15 +108,6 @@ class PlaybackStatePersistence {
     await persist();
   }
 
-  bool _isSameQueueSnapshot(List<SongEntity> current) {
-    final prev = _lastPersistedQueue;
-    if (prev == null || prev.length != current.length) return false;
-    for (var i = 0; i < current.length; i++) {
-      if (!identical(prev[i], current[i])) return false;
-    }
-    return true;
-  }
-
   Future<void> persist() async {
     _lastPersistTime = DateTime.now();
     final list = queue();
@@ -128,60 +118,41 @@ class PlaybackStatePersistence {
     }
     // Capture one session before any await: switching tracks during a write
     // must not pair the old position with the new song ID.
-    final queueChanged = !_isSameQueueSnapshot(list);
-    final String? serialized = queueChanged
-        ? jsonEncode(list.map((e) => e.toMap()).toList())
-        : null;
-    final queueSnapshot = queueChanged ? List<SongEntity>.of(list) : null;
+    if (!listEquals(_encodedQueue, list)) {
+      _encodedQueueJson = jsonEncode(list.map((song) => song.toMap()).toList());
+      _encodedQueue = List.of(list, growable: false);
+    }
+    final serialized = _encodedQueueJson;
     final positionMs = positionForPersistence().inMilliseconds;
     final modeName = mode().name;
     final wasPlaying = isPlaying();
     final songId = currentSongId();
-
-    final indexChanged = index != _lastPersistedIndex;
-    final positionChanged = positionMs != _lastPersistedPositionMs;
-    final modeChanged = modeName != _lastPersistedMode;
-    final wasPlayingChanged = wasPlaying != _lastPersistedWasPlaying;
-    final songIdChanged = songId != _lastPersistedSongId;
-
-    if (!queueChanged &&
-        !indexChanged &&
-        !positionChanged &&
-        !modeChanged &&
-        !wasPlayingChanged &&
-        !songIdChanged) {
-      return;
-    }
-
     await _serializeWrite(() async {
       final prefs = await SharedPreferences.getInstance();
-      if (serialized != null) {
-        await prefs.setString(prefsQueueKey, serialized);
-        _lastPersistedQueue = queueSnapshot;
+      if (_writtenQueueJson != serialized ||
+          prefs.getString(prefsQueueKey) != serialized) {
+        _writtenQueueJson = await prefs.setString(prefsQueueKey, serialized)
+            ? serialized
+            : null;
       }
-      if (indexChanged) {
+      if (prefs.getInt(prefsIndexKey) != index) {
         await prefs.setInt(prefsIndexKey, index);
-        _lastPersistedIndex = index;
       }
-      if (positionChanged) {
+      if (prefs.getInt(prefsPositionKey) != positionMs) {
         await prefs.setInt(prefsPositionKey, positionMs);
-        _lastPersistedPositionMs = positionMs;
       }
-      if (modeChanged) {
+      if (prefs.getString(prefsModeKey) != modeName) {
         await prefs.setString(prefsModeKey, modeName);
-        _lastPersistedMode = modeName;
       }
-      if (wasPlayingChanged) {
+      if (prefs.getBool(prefsWasPlayingKey) != wasPlaying) {
         await prefs.setBool(prefsWasPlayingKey, wasPlaying);
-        _lastPersistedWasPlaying = wasPlaying;
       }
-      if (songIdChanged) {
-        if (songId == null || songId.isEmpty) {
+      if (songId == null || songId.isEmpty) {
+        if (prefs.containsKey(prefsSongIdKey)) {
           await prefs.remove(prefsSongIdKey);
-        } else {
-          await prefs.setString(prefsSongIdKey, songId);
         }
-        _lastPersistedSongId = songId;
+      } else if (prefs.getString(prefsSongIdKey) != songId) {
+        await prefs.setString(prefsSongIdKey, songId);
       }
     });
   }
@@ -200,21 +171,20 @@ class PlaybackStatePersistence {
     return next;
   }
 
-  Future<void> clear() => _serializeWrite(() async {
-    _lastPersistedQueue = null;
-    _lastPersistedIndex = null;
-    _lastPersistedMode = null;
-    _lastPersistedWasPlaying = null;
-    _lastPersistedSongId = null;
-    _lastPersistedPositionMs = null;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(prefsQueueKey);
-    await prefs.remove(prefsIndexKey);
-    await prefs.remove(prefsPositionKey);
-    await prefs.remove(prefsModeKey);
-    await prefs.remove(prefsWasPlayingKey);
-    await prefs.remove(prefsSongIdKey);
-  });
+  Future<void> clear() {
+    _encodedQueue = const [];
+    _encodedQueueJson = '';
+    return _serializeWrite(() async {
+      _writtenQueueJson = null;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(prefsQueueKey);
+      await prefs.remove(prefsIndexKey);
+      await prefs.remove(prefsPositionKey);
+      await prefs.remove(prefsModeKey);
+      await prefs.remove(prefsWasPlayingKey);
+      await prefs.remove(prefsSongIdKey);
+    });
+  }
 
   /// 从 prefs 还原出上次的播放会话；没有或损坏返回 null。
   Future<PlaybackRestoreState?> read() async {
@@ -222,36 +192,31 @@ class PlaybackStatePersistence {
     final raw = prefs.getString(prefsQueueKey);
     if (raw == null || raw.trim().isEmpty) return null;
 
-    List<SongEntity> restoredQueue = [];
+    // Read all preference fields before decoding, so a concurrent save
+    // cannot pair the stored queue with a newer track or position.
+    final savedIndex = prefs.getInt(prefsIndexKey) ?? 0;
+    final savedPositionMs = prefs.getInt(prefsPositionKey) ?? 0;
+    final savedSongId = prefs.getString(prefsSongIdKey);
+    final mode =
+        modeFromString(prefs.getString(prefsModeKey)) ?? PlaybackMode.loop;
+    final wasPlaying = prefs.getBool(prefsWasPlayingKey) ?? false;
+    final List<SongEntity> restoredQueue;
     try {
-      final decoded = jsonDecode(raw);
-      if (decoded is List) {
-        restoredQueue = decoded
-            .whereType<Map>()
-            .map((e) => SongEntity.fromMap(e.cast<String, dynamic>()))
-            .where((s) => (s.uri ?? '').trim().isNotEmpty)
-            .toList();
-      }
+      restoredQueue = raw.length >= _backgroundDecodeThreshold
+          ? await compute(_decodeQueue, raw)
+          : _decodeQueue(raw);
     } catch (e, s) {
       AppLog.instance.w(_logTag, '解析上次播放队列 JSON 失败，放弃恢复播放状态', e, s);
       return null;
     }
     if (restoredQueue.isEmpty) return null;
 
-    final savedIndex = prefs.getInt(prefsIndexKey) ?? 0;
-    final savedPositionMs = prefs.getInt(prefsPositionKey) ?? 0;
-    final savedMode = prefs.getString(prefsModeKey);
-    final savedSongId = prefs.getString(prefsSongIdKey);
-    final mode = modeFromString(savedMode) ?? PlaybackMode.loop;
-    var actualIndex = savedIndex;
-    if (savedSongId != null && savedSongId.isNotEmpty) {
-      final idx = restoredQueue.indexWhere((s) => s.id == savedSongId);
-      if (idx >= 0) actualIndex = idx;
-    }
-    if (actualIndex < 0) actualIndex = 0;
-    if (actualIndex >= restoredQueue.length) {
-      actualIndex = restoredQueue.length - 1;
-    }
+    final matchingIndex = savedSongId == null || savedSongId.isEmpty
+        ? -1
+        : restoredQueue.indexWhere((song) => song.id == savedSongId);
+    final actualIndex = matchingIndex >= 0
+        ? matchingIndex
+        : savedIndex.clamp(0, restoredQueue.length - 1);
     final songId = restoredQueue[actualIndex].id;
     return PlaybackRestoreState(
       queue: restoredQueue,
@@ -261,8 +226,18 @@ class PlaybackStatePersistence {
         milliseconds: savedPositionMs < 0 ? 0 : savedPositionMs,
       ),
       mode: mode,
-      wasPlaying: prefs.getBool(prefsWasPlayingKey) ?? false,
+      wasPlaying: wasPlaying,
     );
+  }
+
+  static List<SongEntity> _decodeQueue(String raw) {
+    final decoded = jsonDecode(raw);
+    if (decoded is! List) return [];
+    return decoded
+        .whereType<Map>()
+        .map((row) => SongEntity.fromMap(row.cast<String, dynamic>()))
+        .where((song) => (song.uri ?? '').trim().isNotEmpty)
+        .toList();
   }
 
   PlaybackMode? modeFromString(String? value) {

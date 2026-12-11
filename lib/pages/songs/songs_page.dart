@@ -52,9 +52,7 @@ class _SongsPageState extends State<SongsPage>
   static const String _prefsSequentialPlay = 'songs_sequential_play';
   static const String _prefsRandomPlayCount = 'songs_random_play_count';
   static const String _prefsSequentialPlayCount = 'songs_sequential_play_count';
-  static const String _cacheScopeSongs = 'songs_all';
   static const String _cacheScopeVisible = 'songs_visible';
-  static List<SongEntity>? _cachedSongs;
   static const double _itemExtent = 64;
   static const int _pageSize = 80;
   final ScrollController _listController = ScrollController();
@@ -235,19 +233,12 @@ class _SongsPageState extends State<SongsPage>
     await prefs.setBool(_prefsSortAsc, _ascending.value);
   }
 
+  int _songLoadGeneration = 0;
+
   Future<void> _loadSongs() async {
-    if (_cachedSongs != null && _cachedSongs!.isNotEmpty) {
-      _songs.value = _cachedSongs!;
-      _seedVisibleSongsFast(_cachedSongs!);
-      _isLoading.value = false;
-      unawaited(_updateVisibleSongs());
-    } else {
-      _isLoading.value = true;
-    }
+    final generation = ++_songLoadGeneration;
     final list = await _songDao.fetchAllCached();
-    if (!mounted) return;
-    _cachedSongs = list;
-    _cacheStore.set(_cacheScopeSongs, 'main', list);
+    if (!mounted || generation != _songLoadGeneration) return;
     _songs.value = list;
     if (_visibleSongsAll.value.isEmpty) {
       _seedVisibleSongsFast(list);
@@ -409,7 +400,6 @@ class _SongsPageState extends State<SongsPage>
     final next = List<SongEntity>.from(current);
     next[idx] = updated;
     _songs.value = next;
-    _cachedSongs = next;
 
     if (sortFieldsUnchanged) {
       final all = _visibleSongsAll.value;
@@ -738,31 +728,36 @@ class _SongsPageState extends State<SongsPage>
       return;
     }
 
-    if (!mounted) return;
+    if (!mounted || _isScraping.value) return;
     _isScraping.value = true;
     _scrapeTotal.value = toScrape.length;
     _scrapeDone.value = 0;
     _scrapeSuccess.value = 0;
     _showScrapeOverlay();
 
-    await _actionsController.scrapeSongs(
-      songs: toScrape,
-      onSongUpdated: (updated) async {
-        if (!mounted) return;
-        _applySongUpdate(updated);
-      },
-      onProgress: (done, success, total) async {
-        if (!mounted) return;
-        _scrapeDone.value = done;
-        _scrapeSuccess.value = success;
-        _scrapeTotal.value = total;
+    try {
+      await _actionsController.scrapeSongs(
+        songs: toScrape,
+        onSongUpdated: (original, updated) {
+          if (!mounted) return;
+          if (original.localCoverPath != updated.localCoverPath) {
+            _artworkCoordinator.clearSong(updated.id, uri: updated.uri);
+          }
+        },
+        onProgress: (done, success, total) async {
+          if (!mounted) return;
+          _scrapeDone.value = done;
+          _scrapeSuccess.value = success;
+          _scrapeTotal.value = total;
+          _updateScrapeOverlay();
+        },
+      );
+    } finally {
+      if (mounted) {
+        _isScraping.value = false;
         _updateScrapeOverlay();
-      },
-    );
-
-    if (!mounted) return;
-    _isScraping.value = false;
-    _updateScrapeOverlay();
+      }
+    }
     if (!mounted) return;
     await Future.delayed(const Duration(seconds: 2));
     if (mounted) _removeScrapeOverlay();
@@ -993,7 +988,6 @@ class _SongsPageState extends State<SongsPage>
             .where((s) => !removedIds.contains(s.id))
             .toList();
         _songs.value = nextSongs;
-        _cachedSongs = nextSongs;
         _visibleSongs.value = _visibleSongs.value
             .where((s) => !removedIds.contains(s.id))
             .toList();
@@ -1026,7 +1020,6 @@ class _SongsPageState extends State<SongsPage>
         final isTabletLandscape =
             MediaQuery.sizeOf(context).width >= 900 &&
             MediaQuery.orientationOf(context) == Orientation.landscape;
-        final bottomInset = MediaQuery.paddingOf(context).bottom;
         if (_isLoading.value) {
           return AppPageScaffold(
             extendBodyBehindAppBar: true,
@@ -1138,12 +1131,15 @@ class _SongsPageState extends State<SongsPage>
                         controller: _listController,
                         itemCount: visibleSongs.length,
                         itemExtent: _itemExtent,
-                        bottomInset:
-                            bottomInset +
-                            (multiSelect.value ? 160 : 80) +
-                            (!multiSelect.value
-                                ? AppPageScaffold.modernNavHeight
-                                : 0),
+                        // 多选态把底栏和迷你播放器都撤掉了，换成一条选择操作栏
+                        // —— 那时留白按操作栏算。其余情况交给 helper：原先手算
+                        // 只加了 modernNavHeight，而默认的玻璃底栏比它高一截。
+                        bottomInset: AppPageScaffold.scrollableBottomPadding(
+                          context,
+                          hasBottomNav: !multiSelect.value,
+                          showMiniPlayer: !multiSelect.value,
+                          minPadding: multiSelect.value ? 160 : 24,
+                        ),
                         indexLabelBuilder: (index) =>
                             _indexLabelForSong(visibleSongs[index]),
                         itemBuilder: (context, index) {
@@ -1200,7 +1196,6 @@ class _SongsPageState extends State<SongsPage>
                                       )
                                       .toList();
                                   _songs.value = updatedSongs;
-                                  _cachedSongs = updatedSongs;
                                   unawaited(_updateVisibleSongs());
                                 },
                                 onDeleted: (id) {
@@ -1217,7 +1212,6 @@ class _SongsPageState extends State<SongsPage>
                                       .where((s) => s.id != id)
                                       .toList();
                                   _songs.value = nextSongs;
-                                  _cachedSongs = nextSongs;
                                   if (_currentId.value == id) {
                                     _currentId.value = null;
                                   }

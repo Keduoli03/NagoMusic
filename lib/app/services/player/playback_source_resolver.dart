@@ -1,24 +1,15 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:just_audio/just_audio.dart';
 import 'package:media_cache/media_cache.dart';
 
 import '../../state/song_state.dart';
+import '../../utils/song_request_headers.dart';
 import '../bili/bili_music_service.dart';
 import '../cloud_drive/cloud_drive_music_service.dart';
 import '../log/log.dart';
 import '../webdav/webdav_endpoint_resolver.dart';
 import '../webdav/webdav_source_repository.dart';
-
-/// 一首歌对应的「可播音频源」。队列里的每首歌最终都会产出一个，交给
-/// `_player.setAudioSources`。
-class PlaybackSourceQueue {
-  final List<SongEntity> songs;
-  final List<AudioSource> sources;
-
-  const PlaybackSourceQueue({required this.songs, required this.sources});
-}
 
 /// 播放地址的解析与注册，从 [PlayerService] 里抽出来。
 ///
@@ -57,60 +48,6 @@ class PlaybackSourceResolver {
        _webdavEndpointResolver =
            webdavEndpointResolver ?? WebDavEndpointResolver.instance;
 
-  /// 建源阶段的并发上限。
-  ///
-  /// 这一步不下载音频字节，只是本地路径计算 + 代理注册（真正的网络 I/O 只有
-  /// 同一 WebDAV 音源第一次探测可用地址那一次，且按 sourceId 去重，并发多少
-  /// 份都只会探测一次）。上限纯粹是防止极端情况下瞬间创建过多 Future 造成
-  /// 调度压力，不是在保护远端服务器。
-  static const int _sourceResolveConcurrency = 24;
-
-  /// 把队列里的每首歌解析成可播源。
-  Future<PlaybackSourceQueue> buildPlaybackSourceQueue(
-    List<SongEntity> songs, {
-    String? forceRefreshSongId,
-  }) async {
-    final startedAt = DateTime.now();
-    // 并发解析，而不是一首首 await 排队。
-    //
-    // 原来是纯串行 for 循环：几千首歌的队列（比如"顺序播放整个 WebDAV 音源"、
-    // 或者恢复上次播放留下的大队列）里，每一首的 await 都要等前一首彻底完成，
-    // 哪怕每首只要几毫秒，乘上几千也是实打实的几秒——期间界面点不动、切歌没
-    // 反应，因为这一步跑完之前 `setAudioSources` 都还没被调用。
-    //
-    // 用固定大小的槽位数组按下标写回，保证 sources[i] 仍然对应 songs[i]，
-    // 顺序不因并发完成顺序而错乱。
-    final sources = List<AudioSource?>.filled(songs.length, null);
-    for (
-      var offset = 0;
-      offset < songs.length;
-      offset += _sourceResolveConcurrency
-    ) {
-      final end = (offset + _sourceResolveConcurrency).clamp(0, songs.length);
-      await Future.wait([
-        for (var i = offset; i < end; i++)
-          sourceForSong(
-            songs[i],
-            forceRefresh:
-                forceRefreshSongId != null && songs[i].id == forceRefreshSongId,
-          ).then((source) => sources[i] = source),
-      ]);
-    }
-    // 整库队列（几千首）在这里跑一遍的耗时直接决定了「点一首歌多久有反应」，
-    // 出问题时得看得见，所以慢了就记一笔。
-    final elapsed = DateTime.now().difference(startedAt);
-    if (elapsed > const Duration(milliseconds: 500)) {
-      AppLog.instance.d(
-        _logTag,
-        '解析播放队列耗时 ${elapsed.inMilliseconds}ms，共 ${songs.length} 首',
-      );
-    }
-    return PlaybackSourceQueue(
-      songs: List<SongEntity>.from(songs),
-      sources: sources.cast<AudioSource>(),
-    );
-  }
-
   Future<AudioSource> sourceForSong(
     SongEntity song, {
     bool forceRefresh = false,
@@ -132,6 +69,7 @@ class PlaybackSourceResolver {
     bool forceRefresh = false,
   }) async {
     final storedUri = (song.uri ?? '').trim();
+    if (forceRefresh) invalidateResolvedSource(song);
     // B 站的直链带时效签名，而且解析一次就是一次网络请求 —— 建队列时挨个解析的话，
     // 一个 57 P 的合集开播前要打 57 次 playurl。这里只把「怎么解析」交给代理，
     // 真正取流时才解析，缓存键用稳定的 bili:// 占位地址而不是会变的直链。
@@ -142,7 +80,6 @@ class PlaybackSourceResolver {
             ? BiliMusicService.placeholderUri(song.id)
             : storedUri,
         headers: headersFromSong(song) ?? await _biliService.headersMap(),
-        forceRefresh: forceRefresh,
         resolveUri: (fresh) => _biliService
             .resolveStreamUri(song.id, forceRefresh: fresh)
             .then((url) => url == null ? null : Uri.parse(url)),
@@ -153,7 +90,6 @@ class PlaybackSourceResolver {
         song,
         rawUri: storedUri,
         headers: await _cloudDriveService.playbackHeaders(song),
-        forceRefresh: forceRefresh,
         resolveUri: (fresh) =>
             _cloudDriveService.resolvePlaybackUri(song, forceRefresh: fresh),
       );
@@ -164,12 +100,7 @@ class PlaybackSourceResolver {
     final rawUri = await resolveWebdavRawUri(song, storedUri);
 
     final headers = headersFromSong(song);
-    return _registerRemoteSource(
-      song,
-      rawUri: rawUri,
-      headers: headers,
-      forceRefresh: forceRefresh,
-    );
+    return _registerRemoteSource(song, rawUri: rawUri, headers: headers);
   }
 
   /// 预热下一首（或当前首）的解析结果，让播放时不用等。
@@ -205,22 +136,18 @@ class PlaybackSourceResolver {
     }
   }
 
-  Map<String, String>? headersFromSong(SongEntity song) {
-    final raw = (song.headersJson ?? '').trim();
-    if (raw.isEmpty) return null;
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is Map) {
-        return decoded.map(
-          (key, value) => MapEntry(key.toString(), value.toString()),
-        );
-      }
-      return null;
-    } catch (e, s) {
-      AppLog.instance.w(_logTag, '解析歌曲自带请求头 JSON 失败 songId=${song.id}', e, s);
-      return null;
-    }
-  }
+  Map<String, String>? headersFromSong(SongEntity song) =>
+      decodeSongRequestHeaders(
+        song.headersJson,
+        onError: (e, s) {
+          AppLog.instance.w(
+            _logTag,
+            '解析歌曲自带请求头 JSON 失败 songId=${song.id}',
+            e,
+            s,
+          );
+        },
+      );
 
   /// If [song] belongs to a WebDAV source with multiple addresses (e.g. LAN
   /// at home, remote-access tunnel while away), rewrites [rawUri]'s host to
@@ -230,17 +157,11 @@ class PlaybackSourceResolver {
     final sourceId = song.sourceId;
     if (sourceId == null || !sourceId.startsWith('webdav')) return rawUri;
     try {
-      final sources = await _webdavSourceRepo.loadSources();
-      WebDavSource? source;
-      for (final s in sources) {
-        if (s.id == sourceId) {
-          source = s;
-          break;
-        }
-      }
-      if (source == null || source.allEndpoints.length <= 1) return rawUri;
+      final source = await _webdavSourceRepo.findById(sourceId);
+      if (source == null) return rawUri;
       final active = await _webdavEndpointResolver.resolveActiveEndpoint(
         source,
+        requireAlternates: true,
       );
       if (active == null) return rawUri;
       return _webdavEndpointResolver.rewriteHost(rawUri, active).toString();
@@ -264,13 +185,9 @@ class PlaybackSourceResolver {
     SongEntity song, {
     required String rawUri,
     required Map<String, String>? headers,
-    required bool forceRefresh,
     Future<Uri?> Function(bool forceRefresh)? resolveUri,
   }) async {
     final headersKey = _headersFingerprint(headers);
-    if (forceRefresh) {
-      invalidateResolvedSource(song);
-    }
 
     final cached = _resolved[song.id];
     if (cached != null &&
@@ -283,7 +200,8 @@ class PlaybackSourceResolver {
     final inflight = _sourceResolveInflight[song.id];
     if (inflight != null) return inflight;
 
-    final future = () async {
+    late final Future<Uri> future;
+    future = () async {
       final remoteUri = _getSafeUri(rawUri);
       final finalRemoteUri = remoteUri ?? Uri.parse(rawUri);
       final uriStr = finalRemoteUri.toString();
@@ -304,18 +222,25 @@ class PlaybackSourceResolver {
         },
         cacheFile: cacheFile,
       );
-      _resolved[song.id] = _ResolvedRemoteSource(
-        rawUri: rawUri,
-        headersFingerprint: headersKey,
-        proxyUri: proxyUri,
-        resolvedAt: DateTime.now(),
-      );
+      if (identical(_sourceResolveInflight[song.id], future)) {
+        _resolved[song.id] = _ResolvedRemoteSource(
+          rawUri: rawUri,
+          headersFingerprint: headersKey,
+          proxyUri: proxyUri,
+          resolvedAt: DateTime.now(),
+        );
+      }
       return proxyUri;
     }();
 
     _sourceResolveInflight[song.id] = future;
-    future.whenComplete(() => _sourceResolveInflight.remove(song.id));
-    return future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_sourceResolveInflight[song.id], future)) {
+        _sourceResolveInflight.remove(song.id);
+      }
+    }
   }
 
   String _headersFingerprint(Map<String, String>? headers) {
