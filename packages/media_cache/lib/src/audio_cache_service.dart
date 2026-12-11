@@ -94,9 +94,7 @@ class AudioCacheService {
       final candidates = <File>[paths.complete, paths.part, paths.marker, tmp];
       for (final f in candidates) {
         try {
-          if (await f.exists()) {
-            await f.delete();
-          }
+          await f.delete();
         } catch (_) {}
       }
     } catch (_) {}

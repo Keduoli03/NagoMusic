@@ -94,7 +94,7 @@ class SongMetadataPersister {
       final key =
           'local:${song.id}:${hasCover ? 1 : 0}:${hasDuration ? 1 : 0}:${song.tagsParsed ? 1 : 0}';
       if (_probeInflight.containsKey(key)) return;
-      final future = _probeLocalAndPersist(song, uri: uri);
+      final future = _probeAndPersist(song, uri: uri);
       _probeInflight[key] = future;
       future.whenComplete(() => _probeInflight.remove(key));
       return;
@@ -196,24 +196,17 @@ class SongMetadataPersister {
     String? format,
     bool? tagsParsed,
   }) async {
-    final next = SongEntity(
-      id: song.id,
-      title: title ?? song.title,
-      artist: artist ?? song.artist,
-      album: album ?? song.album,
-      uri: song.uri,
-      isLocal: song.isLocal,
-      headersJson: song.headersJson,
-      durationMs: durationMs ?? song.durationMs,
-      bitrate: bitrate ?? song.bitrate,
-      sampleRate: sampleRate ?? song.sampleRate,
-      fileSize: fileSize ?? song.fileSize,
-      format: format ?? song.format,
-      sourceId: song.sourceId,
-      fileModifiedMs: song.fileModifiedMs,
-      localCoverPath: localCoverPath ?? song.localCoverPath,
-      localAssetId: song.localAssetId,
-      tagsParsed: tagsParsed ?? song.tagsParsed,
+    final next = song.copyWith(
+      title: title,
+      artist: artist,
+      album: album,
+      durationMs: durationMs,
+      bitrate: bitrate,
+      sampleRate: sampleRate,
+      fileSize: fileSize,
+      format: format,
+      localCoverPath: localCoverPath,
+      tagsParsed: tagsParsed,
     );
 
     await _songDao.saveSongs([next]);
@@ -227,57 +220,12 @@ class SongMetadataPersister {
   }) async {
     final result = await TagProbeService.instance.probeSongDedup(
       uri: uri,
-      isLocal: false,
+      isLocal: song.isLocal,
       headers: headers,
       includeArtwork: true,
     );
     if (result == null) {
       // 封面已经由 _startOnlineCoverFetch 并行在找了，这里没有别的可做。
-      return;
-    }
-
-    final coverPath = await _resolveCover(song, result.artwork);
-
-    final lyrics = (result.lyrics ?? '').trim();
-    if (lyrics.isNotEmpty) {
-      await _lyricsRepo.saveLrcToCache(song.id, lyrics, overwrite: false);
-    }
-
-    final title = (result.title ?? '').trim().isNotEmpty
-        ? result.title!.trim()
-        : null;
-    final artist = (result.artist ?? '').trim().isNotEmpty
-        ? result.artist!.trim()
-        : null;
-    final album = (result.album ?? '').trim().isNotEmpty
-        ? result.album!.trim()
-        : null;
-    await _persistSongUpdate(
-      song,
-      title: title,
-      artist: artist,
-      album: album,
-      durationMs: result.durationMs,
-      bitrate: result.bitrate,
-      sampleRate: result.sampleRate,
-      fileSize: result.fileSize,
-      format: result.format,
-      localCoverPath: coverPath,
-      tagsParsed: true,
-    );
-  }
-
-  Future<void> _probeLocalAndPersist(
-    SongEntity song, {
-    required String uri,
-  }) async {
-    final result = await TagProbeService.instance.probeSongDedup(
-      uri: uri,
-      isLocal: true,
-      includeArtwork: true,
-    );
-    if (result == null) {
-      // 同上：封面由 _startOnlineCoverFetch 并行负责。
       return;
     }
 

@@ -1,5 +1,8 @@
 import 'package:lpinyin/lpinyin.dart';
 
+import '../state/song_state.dart';
+import 'uri_utils.dart';
+
 String naturalPinyinSortKey(String text, {Map<String, String>? cache}) {
   final trimmed = text.trim();
   if (trimmed.isEmpty) return '';
@@ -22,9 +25,25 @@ int naturalPinyinCompare(String a, String b, {Map<String, String>? cache}) {
   );
 }
 
-int naturalCompare(String a, String b) {
-  final left = a.toLowerCase();
-  final right = b.toLowerCase();
+int naturalCompare(String a, String b) =>
+    _compareLowercase(a.toLowerCase(), b.toLowerCase());
+
+/// Create once per sort so each distinct URI is decoded only once.
+Comparator<SongEntity> compareSongFileNames({bool ignoreBlankUri = false}) {
+  final keys = <String, String>{};
+  String key(SongEntity song) {
+    final uri = song.uri;
+    if (uri == null) return '';
+    return keys.putIfAbsent(uri, () {
+      if (ignoreBlankUri && uri.trim().isEmpty) return '';
+      return UriUtils.extractFileName(uri).toLowerCase();
+    });
+  }
+
+  return (a, b) => _compareLowercase(key(a), key(b));
+}
+
+int _compareLowercase(String left, String right) {
   var leftIndex = 0;
   var rightIndex = 0;
 
@@ -35,15 +54,23 @@ int naturalCompare(String a, String b) {
     final rightIsDigit = _isAsciiDigit(rightCode);
 
     if (leftIsDigit && rightIsDigit) {
-      final numberCompare = _compareNumberRuns(
-        left,
-        leftIndex,
-        right,
-        rightIndex,
-      );
-      if (numberCompare.result != 0) return numberCompare.result;
-      leftIndex = numberCompare.nextLeftIndex;
-      rightIndex = numberCompare.nextRightIndex;
+      final leftEnd = _digitRunEnd(left, leftIndex);
+      final rightEnd = _digitRunEnd(right, rightIndex);
+      final leftTrimmed = _skipLeadingZeroes(left, leftIndex, leftEnd);
+      final rightTrimmed = _skipLeadingZeroes(right, rightIndex, rightEnd);
+      final leftLength = leftEnd - leftTrimmed;
+      final rightLength = rightEnd - rightTrimmed;
+      if (leftLength != rightLength) return leftLength.compareTo(rightLength);
+      for (var i = 0; i < leftLength; i++) {
+        final diff = left
+            .codeUnitAt(leftTrimmed + i)
+            .compareTo(right.codeUnitAt(rightTrimmed + i));
+        if (diff != 0) return diff;
+      }
+      final rawLength = (leftEnd - leftIndex).compareTo(rightEnd - rightIndex);
+      if (rawLength != 0) return rawLength;
+      leftIndex = leftEnd;
+      rightIndex = rightEnd;
       continue;
     }
 
@@ -53,40 +80,6 @@ int naturalCompare(String a, String b) {
   }
 
   return (left.length - leftIndex).compareTo(right.length - rightIndex);
-}
-
-_NumberRunCompare _compareNumberRuns(
-  String left,
-  int leftStart,
-  String right,
-  int rightStart,
-) {
-  final leftEnd = _digitRunEnd(left, leftStart);
-  final rightEnd = _digitRunEnd(right, rightStart);
-  final leftTrimmed = _skipLeadingZeroes(left, leftStart, leftEnd);
-  final rightTrimmed = _skipLeadingZeroes(right, rightStart, rightEnd);
-  final leftLength = leftEnd - leftTrimmed;
-  final rightLength = rightEnd - rightTrimmed;
-
-  if (leftLength != rightLength) {
-    return _NumberRunCompare(
-      leftLength.compareTo(rightLength),
-      leftEnd,
-      rightEnd,
-    );
-  }
-
-  for (var i = 0; i < leftLength; i += 1) {
-    final diff = left
-        .codeUnitAt(leftTrimmed + i)
-        .compareTo(right.codeUnitAt(rightTrimmed + i));
-    if (diff != 0) return _NumberRunCompare(diff, leftEnd, rightEnd);
-  }
-
-  final rawLengthCompare = (leftEnd - leftStart).compareTo(
-    rightEnd - rightStart,
-  );
-  return _NumberRunCompare(rawLengthCompare, leftEnd, rightEnd);
 }
 
 int _digitRunEnd(String value, int start) {
@@ -106,11 +99,3 @@ int _skipLeadingZeroes(String value, int start, int end) {
 }
 
 bool _isAsciiDigit(int code) => code >= 48 && code <= 57;
-
-class _NumberRunCompare {
-  final int result;
-  final int nextLeftIndex;
-  final int nextRightIndex;
-
-  const _NumberRunCompare(this.result, this.nextLeftIndex, this.nextRightIndex);
-}

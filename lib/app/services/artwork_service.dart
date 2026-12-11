@@ -108,8 +108,7 @@ class ArtworkService {
     // 背景色，切歌时就像闪屏一样。
     if (preferOriginal && trimmedCover.isNotEmpty) {
       try {
-        final file = File(trimmedCover);
-        if (await file.exists()) return file.readAsBytes();
+        return await File(trimmedCover).readAsBytes();
       } catch (_) {
         // 外置封面读失败后继续走内嵌封面的正常兜底。
       }

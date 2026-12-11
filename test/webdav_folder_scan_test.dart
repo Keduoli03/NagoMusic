@@ -21,25 +21,28 @@ class _FakeSongDao extends SongDao {
     }
   }
 
+  List<String> readIds = [];
+
   @override
-  Future<List<SongEntity>> fetchAll({String? sourceId}) async {
-    return store.values
-        .where((s) => sourceId == null || s.sourceId == sourceId)
-        .toList();
+  Future<List<SongEntity>> fetchByIds(
+    List<String> ids, {
+    String? sourceId,
+  }) async {
+    readIds = ids.toList();
+    return [
+      for (final id in ids)
+        if (store[id] case final song? when song.sourceId == sourceId) song,
+    ];
   }
 
   @override
-  Future<int> upsertSongs(List<SongEntity> songs) async {
+  Future<void> saveSongs(List<SongEntity> songs) async {
+    if (songs.isEmpty) return;
     upsertBatches.add(List<SongEntity>.from(songs));
-    var added = 0;
     for (final s in songs) {
-      if (!store.containsKey(s.id)) {
-        added += 1;
-      }
       store[s.id] = s;
     }
     SongDao.libraryVersion.value++;
-    return added;
   }
 
   @override
@@ -233,6 +236,9 @@ void main() {
         expect(result.processed, 2);
         expect(result.added, 1);
         expect(fakeDao.deleteBySourceCalls, 0);
+        expect(fakeDao.readIds, hasLength(2));
+        expect(fakeDao.readIds, contains(existingId));
+        expect(fakeDao.readIds, isNot(contains(otherFolderSong.id)));
         expect(fakeDao.upsertBatches, hasLength(1));
         expect(fakeDao.upsertBatches.single, hasLength(1));
         expect(SongDao.libraryVersion.value, versionBefore + 1);

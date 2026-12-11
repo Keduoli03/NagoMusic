@@ -10,7 +10,6 @@ import '../../app/state/song_state.dart';
 import '../../app/theme/tokens.dart';
 import '../../app/utils/multi_select_mixin.dart';
 import '../../app/utils/natural_sort.dart';
-import '../../app/utils/uri_utils.dart';
 import '../../components/index.dart';
 import '../songs/show_song_detail_sheet.dart';
 import 'playlist_detail_controller.dart';
@@ -63,10 +62,12 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage>
   }
 
   List<SongEntity> _sortedSongs(List<SongEntity> songs) {
-    if (_sortKey.value == 'default') return songs;
+    final sortKey = _sortKey.value;
+    if (sortKey == 'default') return songs;
     final list = List<SongEntity>.from(songs);
+    final compareFileName = compareSongFileNames();
     int cmp(SongEntity a, SongEntity b) {
-      switch (_sortKey.value) {
+      switch (sortKey) {
         case 'title':
           return a.title.compareTo(b.title);
         case 'artist':
@@ -74,10 +75,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage>
         case 'album':
           return (a.album ?? '').compareTo(b.album ?? '');
         case 'fileName':
-          return naturalCompare(
-            a.uri == null ? '' : UriUtils.extractFileName(a.uri!),
-            b.uri == null ? '' : UriUtils.extractFileName(b.uri!),
-          );
+          return compareFileName(a, b);
         default:
           return 0;
       }

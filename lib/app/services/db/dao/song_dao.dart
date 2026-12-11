@@ -117,24 +117,6 @@ class SongDao {
     }
   }
 
-  Future<Map<String, int>> countBySourceAll() async {
-    final db = await DbHelper.instance.database;
-    final rows = await db.rawQuery(
-      'SELECT sourceId, COUNT(*) as total FROM ${DbConstants.tableSongs} GROUP BY sourceId',
-    );
-    final result = <String, int>{};
-    for (final row in rows) {
-      final sourceId = row['sourceId'] as String?;
-      if (sourceId == null || sourceId.isEmpty) continue;
-      final value = row['total'];
-      final count = value is int
-          ? value
-          : int.tryParse(value?.toString() ?? '') ?? 0;
-      result[sourceId] = count;
-    }
-    return result;
-  }
-
   /// Saves metadata without querying how many of the tracks are new.
   Future<void> saveSongs(List<SongEntity> songs) async {
     if (songs.isEmpty) return;
@@ -150,8 +132,17 @@ class SongDao {
     List<SongEntity> songs,
   ) async {
     final db = await DbHelper.instance.database;
-    final added = await db.transaction((txn) async {
-      final existing = await _fetchIdsBySource(txn, sourceId);
+    final (added, changed) = await db.transaction((txn) async {
+      final rows = await txn.query(
+        DbConstants.tableSongs,
+        where: 'sourceId = ?',
+        whereArgs: [sourceId],
+        orderBy: 'rowid',
+      );
+      // A different insertion order can change the ordering of tied titles.
+      if (sourceSongsUnchanged(rows, songs)) return (0, false);
+
+      final existing = rows.map((row) => row['id']).whereType<String>().toSet();
       final batch = txn.batch();
       batch.delete(
         DbConstants.tableSongs,
@@ -160,10 +151,22 @@ class SongDao {
       );
       _addSongWrites(batch, songs);
       await batch.commit(noResult: true);
-      return songs.where((song) => !existing.contains(song.id)).length;
+      return (songs.where((song) => !existing.contains(song.id)).length, true);
     });
-    _bumpVersion();
+    if (changed) _bumpVersion();
     return added;
+  }
+
+  @visibleForTesting
+  static bool sourceSongsUnchanged(
+    List<Map<String, Object?>> rows,
+    List<SongEntity> songs,
+  ) {
+    if (rows.length != songs.length) return false;
+    for (var i = 0; i < rows.length; i++) {
+      if (!mapEquals(rows[i], songs[i].toMap())) return false;
+    }
+    return true;
   }
 
   static void _addSongWrites(Batch batch, List<SongEntity> songs) {
@@ -285,16 +288,21 @@ class SongDao {
     }
   }
 
-  Future<List<SongEntity>> fetchByIds(List<String> ids) async {
+  Future<List<SongEntity>> fetchByIds(
+    List<String> ids, {
+    String? sourceId,
+  }) async {
     if (ids.isEmpty) return const [];
     final cached = _cachedAll;
-    if (cached != null) {
+    if (sourceId == null && cached != null) {
       final byId = _cachedById ??= {for (final song in cached) song.id: song};
       return ids.map((id) => byId[id]).whereType<SongEntity>().toList();
     }
 
     final db = await DbHelper.instance.database;
-    final disabled = await _disabledSourceIds();
+    final disabled = sourceId == null
+        ? await _disabledSourceIds()
+        : const <String>{};
     final map = <String, SongEntity>{};
     for (final chunk in _idChunks(ids.toSet().toList())) {
       final rows = await db.query(
@@ -303,7 +311,12 @@ class SongDao {
         whereArgs: chunk,
       );
       for (final row in rows) {
-        if (disabled.contains(row['sourceId'])) continue;
+        final rowSource = row['sourceId'];
+        if (sourceId == null
+            ? disabled.contains(rowSource)
+            : rowSource != sourceId) {
+          continue;
+        }
         final song = SongEntity.fromMap(row);
         map[song.id] = song;
       }
@@ -311,13 +324,8 @@ class SongDao {
     return ids.map((id) => map[id]).whereType<SongEntity>().toList();
   }
 
-  Future<Set<String>> fetchIdsBySource(String sourceId) async =>
-      _fetchIdsBySource(await DbHelper.instance.database, sourceId);
-
-  static Future<Set<String>> _fetchIdsBySource(
-    DatabaseExecutor db,
-    String sourceId,
-  ) async {
+  Future<Set<String>> fetchIdsBySource(String sourceId) async {
+    final db = await DbHelper.instance.database;
     final rows = await db.query(
       DbConstants.tableSongs,
       columns: ['id'],

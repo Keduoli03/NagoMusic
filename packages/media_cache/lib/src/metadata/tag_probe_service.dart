@@ -131,9 +131,7 @@ class TagProbeService {
       final files = <File>[base, basePart, tail, tailPart];
       for (final f in files) {
         try {
-          if (await f.exists()) {
-            await f.delete();
-          }
+          await f.delete();
         } catch (_) {}
       }
     } catch (_) {}

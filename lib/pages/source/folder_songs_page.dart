@@ -3,18 +3,17 @@ import 'package:nagomusic/app/theme/tokens.dart';
 import 'package:path/path.dart' as p;
 import 'package:signals_flutter/signals_flutter.dart';
 
-import '../../app/services/artwork_cache_helper.dart';
 import '../../app/services/bili/bili_music_service.dart';
 import '../../app/services/db/dao/song_dao.dart';
 import '../../app/services/log/log.dart';
 import '../../app/services/lyrics/lyrics_repository.dart';
 import '../../app/services/player_service.dart';
+import '../../app/services/song_cache_cleanup.dart';
 import '../../app/services/webdav/webdav_music_service.dart';
 import '../../app/services/webdav/webdav_source_repository.dart';
 import '../../app/state/song_state.dart';
 import '../../app/utils/multi_select_mixin.dart';
 import '../../app/utils/natural_sort.dart';
-import '../../app/utils/uri_utils.dart';
 import '../../components/index.dart';
 import '../library/playlist_picker_sheet.dart';
 import '../songs/song_detail_sheet.dart';
@@ -213,14 +212,7 @@ class _FolderSongsPageState extends State<FolderSongsPage>
       return _lastSortedResult!;
     }
     final list = List<SongEntity>.from(input);
-    final fileNameCache = sortKey == 'fileName'
-        ? {
-            for (final song in list)
-              song.id: song.uri == null
-                  ? ''
-                  : UriUtils.extractFileName(song.uri!),
-          }
-        : const <String, String>{};
+    final compareFileName = compareSongFileNames();
     int cmpText(String a, String b) =>
         a.toLowerCase().compareTo(b.toLowerCase());
     int compare(SongEntity a, SongEntity b) {
@@ -234,10 +226,7 @@ class _FolderSongsPageState extends State<FolderSongsPage>
         case 'modifiedTime':
           return (a.fileModifiedMs ?? 0).compareTo(b.fileModifiedMs ?? 0);
         case 'fileName':
-          return naturalCompare(
-            fileNameCache[a.id] ?? '',
-            fileNameCache[b.id] ?? '',
-          );
+          return compareFileName(a, b);
         case 'title':
         default:
           return cmpText(a.title, b.title);
@@ -334,7 +323,7 @@ class _FolderSongsPageState extends State<FolderSongsPage>
     var processed = 0;
     for (final song in removedSongs) {
       if (!mounted) break;
-      await _cleanupCachesForSongs([song]);
+      await removeSongArtworkAndLyrics(song, _lyricsRepo);
       processed += 1;
       _removeProgress.update(processed);
     }
@@ -342,18 +331,6 @@ class _FolderSongsPageState extends State<FolderSongsPage>
     _removeProgress.finish(processed);
     AppToast.show(context, '已移除 $removedCount 首');
     exitMultiSelect();
-  }
-
-  Future<void> _cleanupCachesForSongs(List<SongEntity> songs) async {
-    if (songs.isEmpty) return;
-    for (final song in songs) {
-      await _lyricsRepo.removeCachedLrc(song.id);
-      final coverPath = (song.localCoverPath ?? '').trim();
-      if (coverPath.isNotEmpty) {
-        await ArtworkCacheHelper.removeCachedArtworkByPath(coverPath);
-      }
-      await ArtworkCacheHelper.removeCachedArtwork(key: song.id);
-    }
   }
 
   void _playQueue(List<SongEntity> songs, SongEntity target) {

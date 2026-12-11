@@ -16,6 +16,7 @@ import '../../app/services/lyrics/lyrics_repository.dart';
 import '../../app/services/webdav/webdav_source_repository.dart';
 import '../../app/services/playlists_service.dart';
 import '../../app/services/player_service.dart';
+import '../../app/services/song_cache_cleanup.dart';
 import '../../app/services/song_download_service.dart';
 import '../../app/state/settings_state.dart';
 import '../../app/state/song_state.dart';
@@ -381,37 +382,8 @@ class _SongDetailSheetState extends State<SongDetailSheet> {
                 if (removed > 0) {
                   await PlayerService.instance.removeSongsById([song.id]);
                   if (!context.mounted) return;
-                  if (coverPath.isNotEmpty) {
-                    await ArtworkCacheHelper.removeCachedArtworkByPath(
-                      coverPath,
-                    );
-                  }
-                  await ArtworkCacheHelper.removeCachedArtwork(key: song.id);
-                  await LyricsRepository().removeCachedLrc(song.id);
-                  final uri = (song.uri ?? '').trim();
-                  if (!song.isLocal && uri.startsWith('http')) {
-                    Map<String, String>? headers;
-                    final raw = (song.headersJson ?? '').trim();
-                    if (raw.isNotEmpty) {
-                      try {
-                        final decoded = jsonDecode(raw);
-                        if (decoded is Map) {
-                          headers = decoded.map(
-                            (key, value) =>
-                                MapEntry(key.toString(), value.toString()),
-                          );
-                        }
-                      } catch (_) {}
-                    }
-                    await AudioCacheService.instance.removeCachedFiles(
-                      uri: uri,
-                      headers: headers,
-                    );
-                    await TagProbeService.instance.removeRemoteProbeCache(
-                      uri: uri,
-                      headers: headers,
-                    );
-                  }
+                  await removeSongArtworkAndLyrics(song, LyricsRepository());
+                  await removeSongRemoteCaches(song);
                   widget.onDeleted?.call(song.id);
                   if (!context.mounted) return;
                   AppToast.show(context, '已移除');

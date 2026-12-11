@@ -8,31 +8,23 @@ import 'package:path_provider/path_provider.dart';
 
 class ArtworkCacheHelper {
   static Future<Directory>? _cacheDirFuture;
+  static final _writes = <String, Future<String?>>{};
 
-  static Future<Directory> _ensureCacheDir({bool create = false}) async {
-    final existing = _cacheDirFuture;
-    if (existing != null) {
-      final dir = await existing;
-      if (create && !await dir.exists()) {
-        await dir.create(recursive: true);
-      }
-      return dir;
-    }
-    final future = () async {
-      final dir = await getApplicationDocumentsDirectory();
-      final cacheDir = Directory(p.join(dir.path, 'artwork_cache'));
-      if (create && !await cacheDir.exists()) {
-        await cacheDir.create(recursive: true);
-      }
-      return cacheDir;
-    }();
-    _cacheDirFuture = future;
+  static Future<Directory> _ensureCacheDir() async {
+    final future = _cacheDirFuture ??= getApplicationDocumentsDirectory().then(
+      (dir) => Directory(p.join(dir.path, 'artwork_cache')),
+    );
     try {
       return await future;
     } catch (_) {
-      _cacheDirFuture = null;
+      if (identical(_cacheDirFuture, future)) _cacheDirFuture = null;
       rethrow;
     }
+  }
+
+  static Future<File> _cacheFile(String name) async {
+    final directory = await _ensureCacheDir();
+    return File(p.join(directory.path, '$name.jpg'));
   }
 
   /// 压缩并缓存封面，返回缓存文件路径。
@@ -58,12 +50,36 @@ class ArtworkCacheHelper {
   }) async {
     if (bytes.isEmpty) return null;
     try {
-      final cacheDir = await _ensureCacheDir(create: true);
+      final hash = fnv1a32Hex(key);
       final name = replaceExisting
-          ? '${fnv1a32Hex(key)}_${_contentFingerprint(bytes)}'
-          : fnv1a32Hex(key);
-      final target = File(p.join(cacheDir.path, '$name.jpg'));
-      // 同一张图重复写没有意义，两种模式下都先看文件在不在。
+          ? '${hash}_${_contentFingerprint(bytes)}'
+          : hash;
+      final target = await _cacheFile(name);
+      var pending = _writes[target.path];
+      while (pending != null) {
+        final path = await pending;
+        if (path != null) return path;
+        pending = _writes[target.path];
+      }
+      final write = _writeArtwork(target, bytes, quality, minSize);
+      _writes[target.path] = write;
+      try {
+        return await write;
+      } finally {
+        _writes.remove(target.path);
+      }
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<String?> _writeArtwork(
+    File target,
+    Uint8List bytes,
+    int quality,
+    int minSize,
+  ) async {
+    try {
       if (await target.exists()) return target.path;
       final compressed = await FlutterImageCompress.compressWithList(
         bytes,
@@ -73,8 +89,16 @@ class ArtworkCacheHelper {
         format: CompressFormat.jpeg,
       );
       if (compressed.isEmpty) return null;
-      await target.writeAsBytes(compressed, flush: true);
-      return target.path;
+      await target.parent.create(recursive: true);
+      final temporary = await target.parent.createTemp('.cover-');
+      try {
+        final file = File(p.join(temporary.path, 'cover.jpg'));
+        await file.writeAsBytes(compressed, flush: true);
+        await file.rename(target.path);
+        return target.path;
+      } finally {
+        await temporary.delete(recursive: true);
+      }
     } catch (_) {
       return null;
     }
@@ -97,37 +121,42 @@ class ArtworkCacheHelper {
   /// without fetching or recompressing. Lets callers skip redundant downloads.
   static Future<String?> cachedPathIfExists({required String key}) async {
     try {
-      final cacheDir = await _ensureCacheDir();
-      final name = fnv1a32Hex(key);
-      final target = File(p.join(cacheDir.path, '$name.jpg'));
+      final target = await _cacheFile(fnv1a32Hex(key));
       if (await target.exists()) return target.path;
     } catch (_) {}
     return null;
   }
 
-  static Future<void> removeCachedArtwork({required String key}) async {
+  static Future<void> removeCachedArtwork({
+    required String key,
+    String? currentPath,
+  }) async {
     try {
-      final cacheDir = await _ensureCacheDir();
-      final name = fnv1a32Hex(key);
-      final target = File(p.join(cacheDir.path, '$name.jpg'));
-      if (await target.exists()) {
-        await target.delete();
-      }
+      final target = await _cacheFile(fnv1a32Hex(key));
+      final current = currentPath?.trim() ?? '';
+      await Future.wait([
+        _deleteFile(target),
+        if (current.isNotEmpty &&
+            !p.equals(p.absolute(current), target.absolute.path))
+          removeCachedArtworkByPath(current),
+      ]);
     } catch (_) {}
   }
 
   static Future<void> removeCachedArtworkByPath(String path) async {
-    final pth = path.trim();
-    if (pth.isEmpty) return;
+    if (path.trim().isEmpty) return;
     try {
-      final cacheDir = await _ensureCacheDir();
-      final normalizedPath = File(pth).absolute.path;
-      final normalizedDir = cacheDir.absolute.path;
-      if (!normalizedPath.startsWith(normalizedDir)) return;
-      final file = File(pth);
-      if (await file.exists()) {
-        await file.delete();
+      final dir = await _ensureCacheDir();
+      final absolutePath = p.normalize(p.absolute(path.trim()));
+      if (p.isWithin(p.normalize(dir.absolute.path), absolutePath)) {
+        await _deleteFile(File(absolutePath));
       }
+    } catch (_) {}
+  }
+
+  static Future<void> _deleteFile(File file) async {
+    try {
+      await file.delete();
     } catch (_) {}
   }
 }

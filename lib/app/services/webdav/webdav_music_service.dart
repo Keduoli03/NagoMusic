@@ -399,6 +399,44 @@ class WebDavMusicService {
     return dirs;
   }
 
+  SongEntity? _collectTrack(
+    String href,
+    WebDavSource source,
+    String headersJson,
+    Set<String> seenFiles,
+  ) {
+    var key = href.trim();
+    if (key.isEmpty) return null;
+    try {
+      key = Uri.parse(key).toString();
+    } catch (_) {}
+    if (!seenFiles.add(key)) return null;
+
+    var displayUri = href;
+    for (var i = 0; i < 4; i++) {
+      try {
+        final decoded = Uri.decodeFull(displayUri);
+        if (decoded == displayUri) break;
+        displayUri = decoded;
+      } catch (_) {
+        break;
+      }
+    }
+    final title = _webDavNameFromHref(displayUri);
+    final album = _webDavAlbumFromHref(displayUri);
+    final artist = source.name.trim();
+    return SongEntity(
+      id: buildWebdavSongId(sourceId: source.id, hrefOrUri: href),
+      title: title.isEmpty ? '未知标题' : title,
+      artist: artist.isEmpty ? '云端' : artist,
+      album: album.isEmpty ? null : album,
+      uri: displayUri,
+      isLocal: false,
+      headersJson: headersJson,
+      sourceId: source.id,
+    );
+  }
+
   Future<ScanResult> scan({
     required WebDavSource source,
     required ValueGetter<bool> isCancelled,
@@ -423,6 +461,7 @@ class WebDavMusicService {
         .map((e) => _normalizeWebDavPath(e))
         .toList();
     final headers = _repo.buildHeaders(source);
+    final headersJson = jsonEncode(headers);
     final seenFiles = <String>{};
 
     // One client for the whole scan. The previous code built a fresh
@@ -434,11 +473,10 @@ class WebDavMusicService {
     // Probe the first target path strictly so connection/auth/timeout failures
     // surface as an exception instead of being silently swallowed by the
     // lenient per-directory listing (which would report "added 0" as success).
+    final firstRoot = _normalizeWebDavPath(pathsToScan.first);
+    final List<webdav.File> firstListing;
     try {
-      await _listEntriesStrict(
-        client: client,
-        path: _normalizeWebDavPath(pathsToScan.first),
-      );
+      firstListing = await _listEntriesStrict(client: client, path: firstRoot);
     } catch (e) {
       throw WebDavScanException('无法连接到 WebDAV 服务器，请检查地址、账号或网络', e);
     }
@@ -452,6 +490,8 @@ class WebDavMusicService {
       client: client,
       endpoint: endpoint,
       roots: pathsToScan,
+      firstRoot: firstRoot,
+      firstListing: firstListing,
       excludeFolders: exclude,
       isCancelled: isCancelled,
       onDirectoryDone: () {
@@ -464,48 +504,10 @@ class WebDavMusicService {
         );
       },
       onFile: (href) {
-        var key = href.trim();
-        if (key.isEmpty) return;
-        try {
-          key = Uri.parse(key).toString();
-        } catch (_) {}
-        if (seenFiles.contains(key)) return;
-        seenFiles.add(key);
-
-        discovered += 1;
-
-        // Decode the URI for display/storage if possible
-        var displayUri = href;
-        // Iteratively decode to handle double/triple encoding (e.g. %2520 -> %20 -> space)
-        // We want the stored URI to be human-readable (no percent encoding)
-        for (var i = 0; i < 4; i++) {
-          try {
-            final decoded = Uri.decodeFull(displayUri);
-            if (decoded == displayUri) break;
-            displayUri = decoded;
-          } catch (_) {
-            break;
-          }
-        }
-
-        final title = _webDavNameFromHref(displayUri);
-        final album = _webDavAlbumFromHref(displayUri);
-
-        collected.add(
-          SongEntity(
-            // Path-based, not the raw href — stays stable across the
-            // source's alternate addresses (see webdav_song_id.dart).
-            id: buildWebdavSongId(sourceId: source.id, hrefOrUri: href),
-            title: title.isNotEmpty ? title : '未知标题',
-            artist: source.name.trim().isNotEmpty ? source.name.trim() : '云端',
-            album: album.isNotEmpty ? album : null,
-            uri: displayUri, // Store decoded URI for readability
-            isLocal: false,
-            headersJson: jsonEncode(headers),
-            sourceId: source.id,
-            tagsParsed: false,
-          ),
-        );
+        final song = _collectTrack(href, source, headersJson, seenFiles);
+        if (song == null) return;
+        collected.add(song);
+        discovered++;
         onProgress(
           ScanProgress(processed: discovered, added: 0, total: scannedDirs),
         );
@@ -526,7 +528,6 @@ class WebDavMusicService {
             headers: headers,
             existingMap: existingMap,
             isCancelled: isCancelled,
-            onProgress: (_) {},
           )
         : collected
               .map(
@@ -575,6 +576,7 @@ class WebDavMusicService {
     }
 
     final headers = _repo.buildHeaders(source);
+    final headersJson = jsonEncode(headers);
     final davPath = resolveWebDavFolderPath(
       folderPath: folderPath,
       source: source,
@@ -606,41 +608,10 @@ class WebDavMusicService {
       final href = _normalizeWebDavHref(entry.path ?? '', endpoint);
       if (!_isAudioFile(href)) continue;
 
-      var key = href.trim();
-      if (key.isEmpty) continue;
-      try {
-        key = Uri.parse(key).toString();
-      } catch (_) {}
-      if (!seenFiles.add(key)) continue;
-
-      var displayUri = href;
-      for (var i = 0; i < 4; i++) {
-        try {
-          final decoded = Uri.decodeFull(displayUri);
-          if (decoded == displayUri) break;
-          displayUri = decoded;
-        } catch (_) {
-          break;
-        }
-      }
-
-      resolvedFolderUri ??= p.dirname(displayUri).replaceAll('\\', '/');
-      final title = _webDavNameFromHref(displayUri);
-      final album = _webDavAlbumFromHref(displayUri);
-
-      collected.add(
-        SongEntity(
-          id: buildWebdavSongId(sourceId: source.id, hrefOrUri: href),
-          title: title.isNotEmpty ? title : '未知标题',
-          artist: source.name.trim().isNotEmpty ? source.name.trim() : '云端',
-          album: album.isNotEmpty ? album : null,
-          uri: displayUri,
-          isLocal: false,
-          headersJson: jsonEncode(headers),
-          sourceId: source.id,
-          tagsParsed: false,
-        ),
-      );
+      final song = _collectTrack(href, source, headersJson, seenFiles);
+      if (song == null) continue;
+      resolvedFolderUri ??= p.dirname(song.uri!).replaceAll('\\', '/');
+      collected.add(song);
     }
 
     if (cancelled()) {
@@ -655,7 +626,10 @@ class WebDavMusicService {
       return const WebDavFolderScanResult(processed: 0, added: 0);
     }
 
-    final existingList = await _songDao.fetchAll(sourceId: source.id);
+    final existingList = await _songDao.fetchByIds(
+      collected.map((song) => song.id).toList(),
+      sourceId: source.id,
+    );
     final existingMap = {for (final s in existingList) s.id: s};
 
     final newSongs = <SongEntity>[];
@@ -680,7 +654,6 @@ class WebDavMusicService {
             headers: headers,
             existingMap: existingMap,
             isCancelled: cancelled,
-            onProgress: (_) {},
           )
         : newSongs;
 
@@ -693,9 +666,7 @@ class WebDavMusicService {
     }
 
     final toUpsert = <SongEntity>[...updatedExisting, ...enrichedNew];
-    if (toUpsert.isNotEmpty) {
-      await _songDao.upsertSongs(toUpsert);
-    }
+    await _songDao.saveSongs(toUpsert);
 
     return WebDavFolderScanResult(
       processed: collected.length,
@@ -715,6 +686,8 @@ class WebDavMusicService {
     required webdav.Client client,
     required String endpoint,
     required List<String> roots,
+    required String firstRoot,
+    required List<webdav.File> firstListing,
     required List<String> excludeFolders,
     required ValueGetter<bool> isCancelled,
     required VoidCallback onDirectoryDone,
@@ -735,9 +708,12 @@ class WebDavMusicService {
       for (var i = 0; i < frontier.length; i += _dirConcurrency) {
         if (isCancelled()) return;
         final batch = frontier.skip(i).take(_dirConcurrency).toList();
-        final listings = await Future.wait(
-          batch.map((path) => _listEntries(client: client, path: path)),
-        );
+        final listings = await Future.wait([
+          for (final path in batch)
+            path == firstRoot
+                ? Future.value(firstListing)
+                : _listEntries(client: client, path: path),
+        ]);
 
         for (var b = 0; b < batch.length; b++) {
           final parent = batch[b];
@@ -789,11 +765,9 @@ class WebDavMusicService {
     required Map<String, String> headers,
     required Map<String, SongEntity> existingMap,
     required ValueGetter<bool> isCancelled,
-    required ValueChanged<int> onProgress,
   }) async {
     final queue = Queue<SongEntity>.from(songs);
     final results = <SongEntity>[];
-    var done = 0;
     // Tag probing does ranged GETs, so it's heavier per request than a
     // PROPFIND — kept well below _dirConcurrency on purpose.
     const concurrency = 4;
@@ -867,8 +841,6 @@ class WebDavMusicService {
             resolvedCoverPath: coverPath,
           ),
         );
-        done += 1;
-        onProgress(done);
       }
     }
 

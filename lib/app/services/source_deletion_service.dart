@@ -1,13 +1,10 @@
-import 'package:media_cache/media_cache.dart';
-
 import '../state/song_state.dart';
-import '../utils/song_request_headers.dart';
-import 'artwork_cache_helper.dart';
 import 'cloud_drive/cloud_drive_music_service.dart';
 import 'db/dao/song_dao.dart';
 import 'lyrics/lyrics_repository.dart';
 import 'player_service.dart';
 import 'playlists_service.dart';
+import 'song_cache_cleanup.dart';
 
 /// 删除一整个音源（WebDAV / Navidrome / 本地）时，把这个音源名下的歌**连带**
 /// 清理干净：从数据库删除本身之外，还要处理四件容易漏掉的事。
@@ -29,7 +26,6 @@ class SourceDeletionService {
   final SongDao _songDao = SongDao();
   final PlaylistsService _playlists = PlaylistsService.instance;
   final LyricsRepository _lyricsRepo = LyricsRepository();
-  final AudioCacheService _audioCache = AudioCacheService.instance;
 
   /// 删除 [sourceId] 名下的全部歌曲，并处理上面列的四件事。
   ///
@@ -56,37 +52,20 @@ class SourceDeletionService {
   }
 
   Future<void> _cleanupCaches(SongEntity song) async {
-    await _lyricsRepo.removeCachedLrc(song.id);
-
-    final coverPath = (song.localCoverPath ?? '').trim();
-    if (coverPath.isNotEmpty) {
-      await ArtworkCacheHelper.removeCachedArtworkByPath(coverPath);
-    }
-    await ArtworkCacheHelper.removeCachedArtwork(key: song.id);
-
-    final uri = (song.uri ?? '').trim();
-    if (song.isLocal || uri.isEmpty) return;
-    final isCloudDrive = CloudDriveMusicService.isCloudDriveSong(song);
-    if (!isCloudDrive && !uri.startsWith('http')) return;
-    Map<String, String> headers;
-    if (isCloudDrive) {
-      try {
-        headers = await CloudDriveMusicService.instance.playbackHeaders(song);
-      } catch (_) {
-        headers = const {};
-      }
-    } else {
-      headers =
-          (decodeSongRequestHeaders(song.headersJson) ??
-          const <String, String>{});
-    }
-    await _audioCache.removeCachedFiles(
-      uri: uri,
-      headers: headers.isEmpty ? null : headers,
-    );
-    await TagProbeService.instance.removeRemoteProbeCache(
-      uri: uri,
-      headers: headers.isEmpty ? null : headers,
+    await removeSongArtworkAndLyrics(song, _lyricsRepo);
+    await removeSongRemoteCaches(
+      song,
+      resolveHeaders: CloudDriveMusicService.isCloudDriveSong(song)
+          ? () async {
+              try {
+                return await CloudDriveMusicService.instance.playbackHeaders(
+                  song,
+                );
+              } catch (_) {
+                return const {};
+              }
+            }
+          : null,
     );
   }
 }

@@ -4,6 +4,7 @@ import '../../app/services/artwork_cache_helper.dart';
 import '../../app/services/db/dao/song_dao.dart';
 import '../../app/services/lyrics/lyrics_repository.dart';
 import '../../app/services/player_service.dart';
+import '../../app/services/song_cache_cleanup.dart';
 import '../../app/state/song_state.dart';
 import '../../app/utils/song_request_headers.dart';
 
@@ -222,26 +223,7 @@ class SongsActionsController {
     required void Function(SongEntity song) clearArtwork,
   }) async {
     clearArtwork(song);
-    await _lyricsRepo.removeCachedLrc(song.id);
-
-    final coverPath = (song.localCoverPath ?? '').trim();
-    if (coverPath.isNotEmpty) {
-      await ArtworkCacheHelper.removeCachedArtworkByPath(coverPath);
-    }
-    await ArtworkCacheHelper.removeCachedArtwork(key: song.id);
-
-    final uri = (song.uri ?? '').trim();
-    if (song.isLocal || uri.isEmpty || !uri.startsWith('http')) return;
-    final headers =
-        (decodeSongRequestHeaders(song.headersJson) ??
-        const <String, String>{});
-    await _audioCache.removeCachedFiles(
-      uri: uri,
-      headers: headers.isEmpty ? null : headers,
-    );
-    await TagProbeService.instance.removeRemoteProbeCache(
-      uri: uri,
-      headers: headers.isEmpty ? null : headers,
-    );
+    await removeSongArtworkAndLyrics(song, _lyricsRepo);
+    await removeSongRemoteCaches(song, audioCache: _audioCache);
   }
 }

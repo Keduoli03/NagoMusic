@@ -5,7 +5,6 @@ import '../../app/state/song_state.dart';
 import '../../app/utils/cache_version_store.dart';
 import '../../app/utils/natural_sort.dart';
 import '../../app/utils/page_cache_store.dart';
-import '../../app/utils/uri_utils.dart';
 
 class SongsVisibleResult {
   final List<SongEntity> allVisible;
@@ -128,16 +127,7 @@ List<SongEntity> _buildVisibleSongs(
     return a.isEmpty || a == '未知专辑';
   }
 
-  final fileNameCache = <String, String>{};
-  String fileNameOf(SongEntity s) {
-    final uri = s.uri;
-    if (uri == null || uri.trim().isEmpty) return '';
-    final cached = fileNameCache[uri];
-    if (cached != null) return cached;
-    final name = UriUtils.extractFileName(uri);
-    fileNameCache[uri] = name;
-    return name;
-  }
+  final compareFileName = compareSongFileNames(ignoreBlankUri: true);
 
   int compare(SongEntity a, SongEntity b) {
     int result;
@@ -184,7 +174,7 @@ List<SongEntity> _buildVisibleSongs(
         result = (a.fileModifiedMs ?? 0).compareTo(b.fileModifiedMs ?? 0);
         break;
       case 'fileName':
-        result = naturalCompare(fileNameOf(a), fileNameOf(b));
+        result = compareFileName(a, b);
         break;
       case 'playCount':
         result = (playCounts[a.id] ?? 0).compareTo(playCounts[b.id] ?? 0);

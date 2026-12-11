@@ -33,15 +33,16 @@ class LyricsRepository {
 
   static Future<Directory>? _lyricsDirFuture;
 
-  static Future<Directory> _ensureLyricsDir() {
-    return _lyricsDirFuture ??= () async {
-      final dir = await getApplicationSupportDirectory();
-      final lyricsDir = Directory(p.join(dir.path, 'lyrics'));
-      if (!await lyricsDir.exists()) {
-        await lyricsDir.create(recursive: true);
-      }
-      return lyricsDir;
-    }();
+  static Future<Directory> _cacheDirectory() async {
+    final future = _lyricsDirFuture ??= getApplicationSupportDirectory().then(
+      (dir) => Directory(p.join(dir.path, 'lyrics')),
+    );
+    try {
+      return await future;
+    } catch (_) {
+      if (identical(_lyricsDirFuture, future)) _lyricsDirFuture = null;
+      rethrow;
+    }
   }
 
   Future<String?> loadLrc(SongEntity song) async {
@@ -152,21 +153,33 @@ class LyricsRepository {
       files = null;
     }
     final matches = <SongEntity>[];
+    final pending = <Future<SongEntity?>>[];
     for (final song in songs) {
-      if (isCancelled()) return [];
+      if (isCancelled()) break;
       final file = files?[_cacheName(song.id, 'lrc')];
-      final content = files == null
-          ? await loadCachedLrc(song.id)
-          : file == null
-          ? null
-          : await _readCachedFile(file);
-      if (content != null &&
-          content.isNotEmpty &&
-          content.toLowerCase().contains(query)) {
-        matches.add(song);
-      }
+      if (files != null && file == null) continue;
+      pending.add(_matchLyric(song, file, query));
+      if (pending.length < 12) continue;
+      matches.addAll((await Future.wait(pending)).whereType<SongEntity>());
+      pending.clear();
     }
-    return matches;
+    matches.addAll((await Future.wait(pending)).whereType<SongEntity>());
+    return isCancelled() ? [] : matches;
+  }
+
+  Future<SongEntity?> _matchLyric(
+    SongEntity song,
+    File? file,
+    String query,
+  ) async {
+    final content = file == null
+        ? await loadCachedLrc(song.id)
+        : await _readCachedFile(file);
+    return content != null &&
+            content.isNotEmpty &&
+            content.toLowerCase().contains(query)
+        ? song
+        : null;
   }
 
   Future<String?> _readFromCache(
@@ -196,11 +209,13 @@ class LyricsRepository {
     bool notify = true,
   }) async {
     try {
-      final lyricsDir = await _ensureLyricsDir();
-      final file = File(
-        p.join(lyricsDir.path, _cacheName(songId, extension)),
-      );
-      await file.writeAsString(content, flush: true);
+      final file = await _cacheFileForSongId(songId, extension: extension);
+      try {
+        await file.writeAsString(content, flush: true);
+      } on PathNotFoundException {
+        await file.parent.create(recursive: true);
+        await file.writeAsString(content, flush: true);
+      }
       if (notify) {
         _notifyChanged(songId);
       }
@@ -213,13 +228,9 @@ class LyricsRepository {
     String songId, {
     String extension = 'lrc',
   }) async {
-    final lyricsDir = await _ensureLyricsDir();
+    final lyricsDir = await _cacheDirectory();
     return File(p.join(lyricsDir.path, _cacheName(songId, extension)));
   }
-
-  Future<Directory> _cacheDirectory() async => Directory(
-    p.join((await getApplicationSupportDirectory()).path, 'lyrics'),
-  );
 
   String _cacheName(String songId, String extension) =>
       '${fnv1a64Hex(songId)}.$extension';
@@ -265,34 +276,25 @@ class LyricsRepository {
     }
 
     try {
-      final dirHandle = Directory(dir);
-      if (!await dirHandle.exists()) return null;
-      final entries = <File>[];
-      // Async listing so a large lyrics folder never blocks the UI isolate.
-      await for (final entry in dirHandle.list(followLinks: false)) {
-        if (entry is File && p.extension(entry.path).toLowerCase() == '.lrc') {
-          entries.add(entry);
-        }
-      }
-      if (entries.isEmpty) return null;
-
       final title = song.title.trim().toLowerCase();
       final artist = song.artist.trim().toLowerCase();
       File? best;
-      int bestScore = -1;
-      for (final f in entries) {
-        final name = p.basenameWithoutExtension(f.path).toLowerCase();
-        var score = 0;
-        if (title.isNotEmpty && name.contains(title)) score += 2;
-        if (artist.isNotEmpty && name.contains(artist)) score += 1;
+      int bestScore = 0;
+      await for (final entry in Directory(dir).list(followLinks: false)) {
+        if (entry is! File || p.extension(entry.path).toLowerCase() != '.lrc') {
+          continue;
+        }
+        final name = p.basenameWithoutExtension(entry.path).toLowerCase();
+        final score =
+            (title.isNotEmpty && name.contains(title) ? 2 : 0) +
+            (artist.isNotEmpty && name.contains(artist) ? 1 : 0);
         if (score > bestScore) {
           bestScore = score;
-          best = f;
+          best = entry;
+          if (score == 3) break;
         }
       }
-      if (best == null || bestScore <= 0) return null;
-      final bytes = await best.readAsBytes();
-      return utf8.decode(bytes, allowMalformed: true);
+      return best == null ? null : await _readCachedFile(best);
     } catch (_) {
       return null;
     }

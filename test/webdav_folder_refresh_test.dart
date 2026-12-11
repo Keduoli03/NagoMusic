@@ -31,16 +31,21 @@ class _FakeSongDao extends SongDao {
   }
 
   @override
-  Future<int> upsertSongs(List<SongEntity> songs) async {
-    var added = 0;
-    for (final s in songs) {
-      if (!store.containsKey(s.id)) {
-        added += 1;
-      }
-      store[s.id] = s;
-    }
+  Future<List<SongEntity>> fetchByIds(
+    List<String> ids, {
+    String? sourceId,
+  }) async {
+    return [
+      for (final id in ids)
+        if (store[id] case final song? when song.sourceId == sourceId) song,
+    ];
+  }
+
+  @override
+  Future<void> saveSongs(List<SongEntity> songs) async {
+    if (songs.isEmpty) return;
+    store.addEntries(songs.map((song) => MapEntry(song.id, song)));
     SongDao.libraryVersion.value++;
-    return added;
   }
 }
 
