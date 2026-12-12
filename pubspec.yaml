@@ -57,7 +57,7 @@ dependencies:
   path_provider: ^2.1.5
   shelf: ^1.4.1
   file_picker: ^10.3.10
-  image_cropper: ^9.0.0
+  image_cropper: ^13.0.0
   audio_service: ^0.18.18
   flutter_local_notifications: ^17.2.2
   lpinyin: ^2.0.3
