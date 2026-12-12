@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -7,8 +9,8 @@ import '../../app/services/app_update_service.dart';
 import '../../app/services/haptic_service.dart';
 import '../../app/services/log/log.dart';
 import '../../app/state/settings_state.dart';
+import '../../app/theme/about_theme.dart';
 import '../../app/theme/tokens.dart';
-import 'about_backdrop.dart';
 import '../../components/dialog/app_update_dialog.dart';
 import '../../components/index.dart';
 
@@ -19,7 +21,8 @@ class VersionInfoPage extends StatefulWidget {
   State<VersionInfoPage> createState() => _VersionInfoPageState();
 }
 
-class _VersionInfoPageState extends State<VersionInfoPage> {
+class _VersionInfoPageState extends State<VersionInfoPage>
+    with SingleTickerProviderStateMixin {
   static const String _logTag = 'VersionInfoPage';
 
   static const String _appName = 'NagoMusic';
@@ -27,9 +30,7 @@ class _VersionInfoPageState extends State<VersionInfoPage> {
   static const String _repoUrl = 'https://github.com/Keduoli03/NagoMusic';
   static const String _afdianUrl = 'https://afdian.com/a/dittowind';
 
-  static const double _heroIconSize = 112;
   static const double _licenseIconSize = 64;
-  static const double _titleRevealOffset = 148;
 
   static const List<({String title, String subtitle})> _credits = [
     (title: '简音 (jianyin)', subtitle: 'B 站音频模块接口设计参考'),
@@ -51,7 +52,11 @@ class _VersionInfoPageState extends State<VersionInfoPage> {
   ];
 
   final ScrollController _scrollController = ScrollController();
-  final ValueNotifier<bool> _showTopBarTitle = ValueNotifier<bool>(false);
+  final _hue = math.Random().nextDouble() * 360;
+  late final _flow = AnimationController(
+    vsync: this,
+    duration: AboutTheme.cycle,
+  );
 
   bool _checking = false;
   String? _version;
@@ -60,24 +65,38 @@ class _VersionInfoPageState extends State<VersionInfoPage> {
   @override
   void initState() {
     super.initState();
-    _scrollController.addListener(_onScroll);
+    _scrollController.addListener(_syncFlow);
     AppLaunchUpdateSettings.ensureLoaded();
     _loadVersion();
   }
 
   @override
   void dispose() {
-    _scrollController.removeListener(_onScroll);
+    _flow.dispose();
     _scrollController.dispose();
-    _showTopBarTitle.dispose();
     super.dispose();
   }
 
-  void _onScroll() {
-    if (!_scrollController.hasClients) return;
-    final shouldShow = _scrollController.offset > _titleRevealOffset;
-    if (_showTopBarTitle.value != shouldShow) {
-      _showTopBarTitle.value = shouldShow;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _fadeDistance = MediaQuery.sizeOf(context).height * AboutTheme.fadeFraction;
+    _reduceMotion = MediaQuery.disableAnimationsOf(context);
+    _syncFlow();
+  }
+
+  late double _fadeDistance;
+  late bool _reduceMotion;
+
+  double get _fade => !_scrollController.hasClients || _fadeDistance <= 0
+      ? 0
+      : (_scrollController.offset / _fadeDistance).clamp(0.0, 1.0);
+
+  void _syncFlow() {
+    if (_reduceMotion || _fade == 1) {
+      _flow.stop();
+    } else if (!_flow.isAnimating) {
+      _flow.repeat();
     }
   }
 
@@ -157,119 +176,170 @@ class _VersionInfoPageState extends State<VersionInfoPage> {
     final c = AppColors.of(context);
     final bottomPadding = AppPageScaffold.scrollableBottomPadding(context);
 
-    return AppPageScaffold(
-      extendBodyBehindAppBar: true,
-      appBar: _AboutTopBar(showTitle: _showTopBarTitle),
-      body: Stack(
-        fit: StackFit.expand,
-        children: [
-          const AboutBackdrop(),
-          ListView(
-            controller: _scrollController,
-            padding: AppSpacing.pageInsets(
-              top: AppSpacing.sm,
-              bottom: bottomPadding,
-            ),
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final height = MediaQuery.sizeOf(context).height;
+    final top = MediaQuery.viewPaddingOf(context).top + kToolbarHeight;
+    return AnimatedBuilder(
+      animation: _scrollController,
+      builder: (context, list) {
+        final fade = _fade;
+        return AppPageScaffold(
+          extendBodyBehindAppBar: true,
+          useSafeArea: false,
+          appBar: _AboutTopBar(fade: fade),
+          body: Stack(
+            fit: StackFit.expand,
             children: [
-              _AboutHero(
-                appName: _appName,
-                iconAsset: _iconAsset,
-                iconSize: _heroIconSize,
-                versionText: _version == null ? '...' : 'v$_version',
-                onCopyVersion: _version == null ? null : _copyVersion,
+              RepaintBoundary(
+                child: AnimatedBuilder(
+                  animation: _flow,
+                  builder: (context, _) => DecoratedBox(
+                    key: const ValueKey('about-sky'),
+                    decoration: BoxDecoration(
+                      gradient: AboutTheme.sky(
+                        _hue + _flow.value * 360,
+                        dark,
+                        c.bg,
+                        fade,
+                      ),
+                    ),
+                  ),
+                ),
               ),
-              AppSpacing.gapMd,
-              AppSettingSection(
-                title: '应用',
-                showDividers: false,
-                padding: AppSpacing.vSm,
-                children: [
-                  AppSettingTile(
-                    title: '检查更新',
-                    subtitle: _updateSubtitle(),
-                    trailing: _buildUpdateTrailing(context),
-                    onTap: _checking ? null : _checkUpdate,
+              SafeArea(
+                top: false,
+                bottom: false,
+                child: Theme(
+                  data: theme.copyWith(
+                    extensions: [
+                      ...theme.extensions.values.where(
+                        (extension) => extension is! AppColors,
+                      ),
+                      c.copyWith(
+                        surface: c.surface.withValues(
+                          alpha: AboutTheme.panelOpacity(fade),
+                        ),
+                      ),
+                    ],
                   ),
-                  ValueListenableBuilder<bool>(
-                    valueListenable:
-                        AppLaunchUpdateSettings.autoCheckUpdateOnLaunch,
-                    builder: (context, enabled, _) {
-                      return AppSettingSwitchTile(
-                        title: '启动时自动检查更新',
-                        subtitle: '打开应用时在后台检查，有新版本会弹窗提示',
-                        value: enabled,
-                        onChanged:
-                            AppLaunchUpdateSettings.setAutoCheckUpdateOnLaunch,
-                      );
-                    },
-                  ),
-                  AppSettingTile(
-                    title: '更新日志与发布页',
-                    subtitle: '在 GitHub Releases 查看各版本变更记录',
-                    trailing: const Icon(AppIcons.openInNew),
-                    onTap: () => _openUrl(AppUpdateService.releasePageUrl),
-                  ),
-                  AppSettingTile(
-                    title: '项目主页',
-                    subtitle: 'github.com/Keduoli03/NagoMusic',
-                    trailing: const Icon(AppIcons.openInNew),
-                    onTap: () => _openUrl(_repoUrl),
-                  ),
-                  AppSettingTile(
-                    title: '支持项目',
-                    subtitle: '通过爱发电赞助支持 NagoMusic 持续开发',
-                    trailing: const Icon(AppIcons.openInNew),
-                    onTap: () => _openUrl(_afdianUrl),
-                  ),
-                  AppSettingTile(
-                    title: '开源许可证',
-                    subtitle: '查看应用及第三方依赖许可协议',
-                    trailing: const Icon(AppIcons.chevronRight),
-                    onTap: _openLicenses,
-                  ),
-                ],
-              ),
-              AppSpacing.gapLg,
-              AppSettingSection(
-                title: '鸣谢',
-                showDividers: false,
-                padding: AppSpacing.vSm,
-                children: [
-                  for (final item in _credits)
-                    AppSettingTile(title: item.title, subtitle: item.subtitle),
-                ],
-              ),
-              AppSpacing.gapLg,
-              AppSettingSection(
-                title: '开源项目',
-                showDividers: false,
-                padding: AppSpacing.vSm,
-                children: [
-                  for (final item in _openSourceProjects)
-                    AppSettingTile(title: item.title, subtitle: item.subtitle),
-                ],
-              ),
-              AppSpacing.gapLg,
-              AppSettingSection(
-                title: '调试',
-                showDividers: false,
-                padding: AppSpacing.vSm,
-                children: [
-                  AppSettingNavTile(
-                    title: '调试日志',
-                    subtitle: '异常始终记录；开启调试模式后还会记录操作轨迹',
-                    route: AppRoutes.debugLog,
-                  ),
-                ],
-              ),
-              AppSpacing.gapLg,
-              Center(
-                child: Text(
-                  'NagoMusic · 感谢每一份热爱音乐的心意',
-                  style: AppTypography.caption.on(c.muted),
+                  child: list!,
                 ),
               ),
             ],
+          ),
+        );
+      },
+      child: ListView(
+        controller: _scrollController,
+        padding: AppSpacing.pageInsets(top: top, bottom: bottomPadding),
+        children: [
+          ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: math.max(0, height * AboutTheme.heroFraction - top),
+            ),
+            child: _AboutHero(
+              flow: _flow,
+              appName: _appName,
+              iconAsset: _iconAsset,
+              versionText: _version == null ? '...' : 'v$_version',
+              onCopyVersion: _version == null ? null : _copyVersion,
+            ),
+          ),
+          AppSpacing.gapMd,
+          AppSettingSection(
+            useThemeSurface: true,
+            title: '应用',
+            showDividers: false,
+            padding: AppSpacing.vSm,
+            children: [
+              AppSettingTile(
+                title: '检查更新',
+                subtitle: _updateSubtitle(),
+                trailing: _buildUpdateTrailing(context),
+                onTap: _checking ? null : _checkUpdate,
+              ),
+              ValueListenableBuilder<bool>(
+                valueListenable:
+                    AppLaunchUpdateSettings.autoCheckUpdateOnLaunch,
+                builder: (context, enabled, _) {
+                  return AppSettingSwitchTile(
+                    title: '启动时自动检查更新',
+                    subtitle: '打开应用时在后台检查，有新版本会弹窗提示',
+                    value: enabled,
+                    onChanged:
+                        AppLaunchUpdateSettings.setAutoCheckUpdateOnLaunch,
+                  );
+                },
+              ),
+              AppSettingTile(
+                title: '更新日志与发布页',
+                subtitle: '在 GitHub Releases 查看各版本变更记录',
+                trailing: const Icon(AppIcons.openInNew),
+                onTap: () => _openUrl(AppUpdateService.releasePageUrl),
+              ),
+              AppSettingTile(
+                title: '项目主页',
+                subtitle: 'github.com/Keduoli03/NagoMusic',
+                trailing: const Icon(AppIcons.openInNew),
+                onTap: () => _openUrl(_repoUrl),
+              ),
+              AppSettingTile(
+                title: '支持项目',
+                subtitle: '通过爱发电赞助支持 NagoMusic 持续开发',
+                trailing: const Icon(AppIcons.openInNew),
+                onTap: () => _openUrl(_afdianUrl),
+              ),
+              AppSettingTile(
+                title: '开源许可证',
+                subtitle: '查看应用及第三方依赖许可协议',
+                trailing: const Icon(AppIcons.chevronRight),
+                onTap: _openLicenses,
+              ),
+            ],
+          ),
+          AppSpacing.gapLg,
+          AppSettingSection(
+            useThemeSurface: true,
+            title: '鸣谢',
+            showDividers: false,
+            padding: AppSpacing.vSm,
+            children: [
+              for (final item in _credits)
+                AppSettingTile(title: item.title, subtitle: item.subtitle),
+            ],
+          ),
+          AppSpacing.gapLg,
+          AppSettingSection(
+            useThemeSurface: true,
+            title: '开源项目',
+            showDividers: false,
+            padding: AppSpacing.vSm,
+            children: [
+              for (final item in _openSourceProjects)
+                AppSettingTile(title: item.title, subtitle: item.subtitle),
+            ],
+          ),
+          AppSpacing.gapLg,
+          AppSettingSection(
+            useThemeSurface: true,
+            title: '调试',
+            showDividers: false,
+            padding: AppSpacing.vSm,
+            children: [
+              AppSettingNavTile(
+                title: '调试日志',
+                subtitle: '异常始终记录；开启调试模式后还会记录操作轨迹',
+                route: AppRoutes.debugLog,
+              ),
+            ],
+          ),
+          AppSpacing.gapLg,
+          Center(
+            child: Text(
+              'NagoMusic · 感谢每一份热爱音乐的心意',
+              style: AppTypography.caption.on(c.muted),
+            ),
           ),
         ],
       ),
@@ -312,43 +382,27 @@ class _VersionInfoPageState extends State<VersionInfoPage> {
 }
 
 class _AboutTopBar extends StatelessWidget implements PreferredSizeWidget {
-  const _AboutTopBar({required this.showTitle});
+  const _AboutTopBar({required this.fade});
 
-  final ValueNotifier<bool> showTitle;
-
-  static const double _barHeight = 56;
-  static const double _dividerHeight = 0.5;
+  final double fade;
 
   @override
-  Size get preferredSize => const Size.fromHeight(_barHeight + _dividerHeight);
+  Size get preferredSize => const Size.fromHeight(kToolbarHeight);
 
   @override
   Widget build(BuildContext context) {
     final c = AppColors.of(context);
-    return ValueListenableBuilder<bool>(
-      valueListenable: showTitle,
-      builder: (context, visible, _) {
-        return AppTopBar(
-          height: _barHeight,
-          backgroundColor: visible ? c.surface : Colors.transparent,
-          elevation: 0,
-          titleWidget: AnimatedOpacity(
-            opacity: visible ? 1 : 0,
-            duration: AppMotion.fast,
-            curve: AppMotion.curve,
-            child: Text('关于', style: AppTypography.section.on(c.text)),
-          ),
-          bottom: PreferredSize(
-            preferredSize: const Size.fromHeight(_dividerHeight),
-            child: AnimatedOpacity(
-              opacity: visible ? 1 : 0,
-              duration: AppMotion.fast,
-              curve: AppMotion.curve,
-              child: Container(height: _dividerHeight, color: c.line),
-            ),
-          ),
-        );
-      },
+    return AppTopBar(
+      height: kToolbarHeight,
+      centerTitle: true,
+      backgroundColor: c.surface.withValues(alpha: fade),
+      elevation: 0,
+      titleWidget: AnimatedOpacity(
+        opacity: fade == 1 ? 1 : 0,
+        duration: AppMotion.fast,
+        curve: AppMotion.curve,
+        child: Text('关于', style: AppTypography.section.on(c.text)),
+      ),
     );
   }
 }
@@ -357,14 +411,14 @@ class _AboutHero extends StatelessWidget {
   const _AboutHero({
     required this.appName,
     required this.iconAsset,
-    required this.iconSize,
+    required this.flow,
     required this.versionText,
     required this.onCopyVersion,
   });
 
   final String appName;
   final String iconAsset;
-  final double iconSize;
+  final Animation<double> flow;
   final String versionText;
   final VoidCallback? onCopyVersion;
 
@@ -373,50 +427,36 @@ class _AboutHero extends StatelessWidget {
     final c = AppColors.of(context);
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final isDark = theme.brightness == Brightness.dark;
-    final highlightColor = Color.lerp(
-      scheme.primary,
-      isDark ? c.text : c.surface,
-      isDark ? 0.35 : 0.28,
-    )!;
-
-    return Container(
-      width: double.infinity,
+    return Padding(
       padding: AppSpacing.vMd,
-      decoration: BoxDecoration(
-        gradient: RadialGradient(
-          center: const Alignment(0, -0.2),
-          radius: 0.85,
-          colors: [
-            scheme.primary.withValues(alpha: isDark ? 0.18 : 0.12),
-            scheme.tertiary.withValues(alpha: isDark ? 0.08 : 0.05),
-            scheme.primary.withValues(alpha: 0),
-          ],
-          stops: const [0.0, 0.52, 1.0],
-        ),
-      ),
       child: Column(
+        mainAxisAlignment: MainAxisAlignment.end,
         children: [
           AppSpacing.gapMd,
           Image.asset(
             iconAsset,
-            width: iconSize,
-            height: iconSize,
+            width: AboutTheme.iconSize,
+            height: AboutTheme.iconSize,
             fit: BoxFit.contain,
           ),
           AppSpacing.gapSm,
-          ShaderMask(
-            blendMode: BlendMode.srcIn,
-            shaderCallback: (bounds) => LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [scheme.primary, highlightColor, scheme.primary],
-              stops: const [0.0, 0.62, 1.0],
-            ).createShader(bounds),
+          AnimatedBuilder(
+            animation: flow,
+            builder: (context, child) => ShaderMask(
+              blendMode: BlendMode.srcIn,
+              shaderCallback: AboutTheme.shimmer(
+                scheme.primary,
+                theme.brightness == Brightness.dark
+                    ? c.text
+                    : AppColors.light.surface,
+                flow.value * 6 % 1,
+              ).createShader,
+              child: child,
+            ),
             child: Text(
               appName,
               textAlign: TextAlign.center,
-              style: AppTypography.hero.on(scheme.primary),
+              style: AboutTheme.name.copyWith(color: scheme.primary),
             ),
           ),
           AppSpacing.gapXs,

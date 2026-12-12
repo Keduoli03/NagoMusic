@@ -12,6 +12,7 @@ import 'surface_card.dart';
 
 /// 带可选组标题的设置卡片，玻璃模式下用留白分隔，实底模式支持行间细线。
 class AppSettingSection extends StatelessWidget {
+  final bool useThemeSurface;
   final String? title;
   final List<Widget> children;
   final EdgeInsetsGeometry? margin;
@@ -22,6 +23,7 @@ class AppSettingSection extends StatelessWidget {
 
   const AppSettingSection({
     super.key,
+    this.useThemeSurface = false,
     this.title,
     required this.children,
     this.margin,
@@ -70,6 +72,7 @@ class AppSettingSection extends StatelessWidget {
                 ),
               ),
             SurfaceCard(
+              color: useThemeSurface ? c.surface : null,
               padding: EdgeInsets.zero,
               margin: margin,
               child: Padding(
