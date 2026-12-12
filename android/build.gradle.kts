@@ -24,12 +24,10 @@ subprojects {
 // Flutter 插件模块(如 image_cropper)自带旧 compileSdk(android-33)，
 // AGP 9 的 AAR 校验会因其依赖(androidx 要求 34+)而失败。统一抬到 36。
 subprojects {
-    afterEvaluate {
-        if (plugins.hasPlugin("com.android.library")) {
-            extensions.configure<com.android.build.gradle.LibraryExtension>("android") {
-                @Suppress("DEPRECATION")
-                compileSdkVersion(36)
-            }
+    pluginManager.withPlugin("com.android.library") {
+        extensions.configure<com.android.build.gradle.LibraryExtension>("android") {
+            @Suppress("DEPRECATION")
+            compileSdkVersion(36)
         }
     }
 }
