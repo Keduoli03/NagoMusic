@@ -47,6 +47,7 @@ abstract interface class PlaybackEngine {
 /// Production [PlaybackEngine] backed by `just_audio`'s [AudioPlayer].
 class JustAudioPlaybackEngine implements PlaybackEngine {
   final AudioPlayer _player;
+  Stream<int?> get audioSessions => _player.androidAudioSessionIdStream;
 
   JustAudioPlaybackEngine({AudioPlayer? player})
     : _player = player ?? AudioPlayer();

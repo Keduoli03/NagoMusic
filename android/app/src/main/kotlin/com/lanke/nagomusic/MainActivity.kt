@@ -48,7 +48,10 @@ class MainActivity : AudioServiceActivity() {
     private var lyriconEnabled = false
     private val thumbnailExecutor = java.util.concurrent.Executors.newFixedThreadPool(3)
 
+    private val spectrum = PlaybackSpectrum()
+
     override fun onDestroy() {
+        spectrum.stop()
         lyricoScope.cancel()
         thumbnailExecutor.shutdownNow()
         super.onDestroy()
@@ -56,6 +59,7 @@ class MainActivity : AudioServiceActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        io.flutter.plugin.common.EventChannel(flutterEngine.dartExecutor.binaryMessenger, "com.lanke.nagomusic/spectrum").setStreamHandler(spectrum)
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             lyricoRuntimeChannelName

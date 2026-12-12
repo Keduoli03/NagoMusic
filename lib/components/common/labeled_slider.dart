@@ -46,7 +46,7 @@ class LabeledSlider extends StatelessWidget {
     return Padding(
       padding: padding ?? EdgeInsets.zero,
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
             children: [

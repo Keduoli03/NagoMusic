@@ -354,7 +354,7 @@ Future<Color?> dominantColorFromAsset(String assetPath) async {
 
 Brightness playerBrightnessForMode(BuildContext context, ThemeMode mode) {
   if (mode == ThemeMode.system) {
-    return Theme.of(context).brightness;
+    return MediaQuery.platformBrightnessOf(context);
   }
   return mode == ThemeMode.light ? Brightness.light : Brightness.dark;
 }

@@ -29,6 +29,10 @@ class PlayerService with WidgetsBindingObserver {
 
   final AppPlayerState _state;
   final PlaybackEngine _engine;
+  Stream<int?> get audioSessions => switch (_engine) {
+    JustAudioPlaybackEngine engine => engine.audioSessions,
+    _ => const Stream.empty(),
+  };
   final Future<AudioSource> Function(SongEntity song, {bool forceRefresh})?
   _sourceBuilderOverride;
   final Future<bool> Function(bool active)? _setAudioSessionActiveOverride;

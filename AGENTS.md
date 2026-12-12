@@ -1,5 +1,20 @@
 # AGENTS.md
 
+设置滑动条规范（2026-12-12）
+
+- `LabeledSlider` 必须给轨道传递撑满可用宽度的紧约束。回归测试检查实际绘制宽度和两端拖动，不能仅断言滑块组件存在。
+
+播放器主题规范（2026-12-12）
+
+- 九套主题均遵循播放器独立的明暗偏好，跟随系统读取平台亮度。预览、频谱、背景、系统栏和封面取色前景必须匹配。外观面板固定「主题 / 自定义」入口，设置页直接展示当前选项，不在设置项之前铺开主题网格。
+
+- 时针使用矢量线框机芯，不用写实齿轮贴图。表盘、刻度和指针共用 `DialTint` 的当前封面色，缺图回退主题色。短句沿表盘排布，长句与西文优先横排，缺词时显示当前曲目封面。卡带材质不得烘焙曲目信息、专辑图或播放进度。
+
+- 顶栏中央仅显示 `SpectrumTrace`，没有数据时使用静线。只在用户授权且当前播放会话有效时读取本应用频谱，不接系统混音。时针贴顶，居中曲目信息以两侧等宽槽定位；星尘封面和粒子统一使用等比中心裁切的方图。
+
+- `PlayerStylePreset` 的名称是存档键。新增版式在此声明能力，设置页和快捷面板共用 `PlayerStyleGrid`，不修改播放队列和全局配色。
+- 普通主题预览与播放页共享 `PlayerComposition` 和 `ThemeStage`，绘制材质见 `lib/app/theme/player_art.dart`。缩略图静止，离屏、暂停和减少动态效果时停止循环绘制。横屏分栏只显示一份完整歌词。
+
 This guide is for coding agents working in `nagomusic` (Flutter/Dart).
 It documents the build/lint/test workflow and the code conventions used in this repo.
 

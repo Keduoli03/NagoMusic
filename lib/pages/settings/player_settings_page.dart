@@ -105,21 +105,17 @@ class _PlayerSettingsPageState extends State<PlayerSettingsPage> {
               ValueListenableBuilder<PlayerStylePreset>(
                 valueListenable: PlayerStyleSettings.stylePreset,
                 builder: (context, selected, _) {
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Padding(
-                        padding: EdgeInsets.fromLTRB(16, 14, 16, 0),
-                        child: Text('播放器样式'),
-                      ),
-                      PlayerStyleGrid(
-                        selected: selected,
-                        onSelected: PlayerStyleSettings.setStylePreset,
-                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-                      ),
-                    ],
+                  return AppSettingNavTile(
+                    title: '切换主题',
+                    subtitle: selected.label,
+                    onTap: () => showPlayerStylePickerSheet(context),
                   );
                 },
+              ),
+              ValueListenableBuilder<PlayerStylePreset>(
+                valueListenable: PlayerStyleSettings.stylePreset,
+                builder: (context, style, _) =>
+                    PlayerAppearanceOptions(style: style),
               ),
               ValueListenableBuilder<bool>(
                 valueListenable:
@@ -149,17 +145,6 @@ class _PlayerSettingsPageState extends State<PlayerSettingsPage> {
                       context,
                       AppRoutes.gradientSettings,
                     ),
-                  );
-                },
-              ),
-              ValueListenableBuilder<ThemeMode>(
-                valueListenable: PlayerBackgroundSettings.playbackThemeMode,
-                builder: (context, mode, _) {
-                  return ThemeModeSelector(
-                    selected: mode,
-                    onChanged: (value) {
-                      PlayerBackgroundSettings.setPlaybackThemeMode(value);
-                    },
                   );
                 },
               ),

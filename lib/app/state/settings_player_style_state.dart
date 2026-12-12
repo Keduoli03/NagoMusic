@@ -1,69 +1,63 @@
 import 'pref_entry.dart';
 
-enum PlayerStylePreset { classic, poster, immersive }
-
-extension PlayerStylePresetLabel on PlayerStylePreset {
-  String get label {
-    switch (this) {
-      case PlayerStylePreset.classic:
-        return '默认';
-      case PlayerStylePreset.poster:
-        return '海报歌词';
-      case PlayerStylePreset.immersive:
-        return '沉浸';
-    }
-  }
-
-  String get description {
-    switch (this) {
-      case PlayerStylePreset.classic:
-        return '沿用当前播放器布局';
-      case PlayerStylePreset.poster:
-        return '大封面海报与底部控制';
-      case PlayerStylePreset.immersive:
-        return '点阵封面、居中双语歌词，无进度条';
-    }
-  }
-}
-
-/// 一个样式在设置页里暴露哪些自定义项。
-///
-/// **别把这个偷懒成一个 bool。** 现在只有"底部操作栏"这一项分叉——只有默认样式
-/// 的控制区走的是可插拔按钮那一套，海报和沉浸都是固定的一排播放/暂停/上一首/
-/// 下一首，没有位置能塞这些按钮，开放这项设置只会让用户以为"调了没生效"。
-/// 以后新增样式专属的设置项（比如沉浸样式的点阵密度），也在这里加一个字段，
-/// 不要在设置页里散落 `if (preset == xxx)`。
 class PlayerStyleCapabilities {
-  const PlayerStyleCapabilities({this.customBottomActions = false});
-
-  /// 是否支持自定义底部操作栏（增删/排序播放模式、定时、播放队列等按钮）。
+  const PlayerStyleCapabilities({
+    this.customBottomActions = false,
+    this.motion = false,
+    this.fullBleed = false,
+  });
   final bool customBottomActions;
+  final bool motion;
+  final bool fullBleed;
 }
 
-extension PlayerStylePresetCapabilities on PlayerStylePreset {
-  PlayerStyleCapabilities get capabilities {
-    switch (this) {
-      case PlayerStylePreset.classic:
-        return const PlayerStyleCapabilities(customBottomActions: true);
-      case PlayerStylePreset.poster:
-      case PlayerStylePreset.immersive:
-        return const PlayerStyleCapabilities();
-    }
-  }
+enum PlayerStylePreset {
+  classic(
+    '经典',
+    '圆角封面与迷你歌词',
+    PlayerStyleCapabilities(customBottomActions: true),
+  ),
+  poster('海报歌词', '全幅封面与渐隐歌词', PlayerStyleCapabilities(fullBleed: true)),
+  immersive('星尘', '沉浸点阵与双语歌词', PlayerStyleCapabilities(fullBleed: true)),
+  magazine('杂志排版', '衬线标题与留白', PlayerStyleCapabilities()),
+  vinyl('黑胶唱机', '旋转唱片与唱臂', PlayerStyleCapabilities(motion: true)),
+  cassette('卡带', '双盘芯与封面贴纸', PlayerStyleCapabilities(motion: true)),
+  silk('丝绸封面', '起伏的专辑织纹', PlayerStyleCapabilities(motion: true)),
+  planet('粒子星球', '环绕流动的粒子', PlayerStyleCapabilities(motion: true)),
+  pendolo('时针', '机械刻度与弧形歌词', PlayerStyleCapabilities(motion: true));
+
+  const PlayerStylePreset(this.label, this.description, this.capabilities);
+  final String label;
+  final String description;
+  final PlayerStyleCapabilities capabilities;
 }
 
 class PlayerStyleSettings {
-  // 枚举名与原本存储的 'classic' / 'poster' 一致，改用 PrefEntry 不影响存档值。
   static final stylePreset = PrefEntry.enumeration<PlayerStylePreset>(
     'player_style_preset',
     values: PlayerStylePreset.values,
     defaultValue: PlayerStylePreset.classic,
   );
-
-  static final _group = PrefGroup([stylePreset]);
-
+  static final motion = {
+    for (final style in PlayerStylePreset.values.where(
+      (style) => style.capabilities.motion,
+    ))
+      style: PrefEntry.boolean(
+        'player_motion_${style.name}',
+        defaultValue: true,
+      ),
+  };
+  static final thinTrack = PrefEntry.boolean('player_thin_track');
+  static final spectrum = PrefEntry.boolean('player_spectrum');
+  static final lyricsWide = PrefEntry.boolean('player_lyrics_wide');
+  static final _group = PrefGroup([
+    stylePreset,
+    ...motion.values,
+    thinTrack,
+    spectrum,
+    lyricsWide,
+  ]);
   static Future<void> ensureLoaded() => _group.ensureLoaded();
-
   static Future<void> setStylePreset(PlayerStylePreset preset) =>
       stylePreset.set(preset);
 }

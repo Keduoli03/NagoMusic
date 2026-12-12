@@ -1,10 +1,15 @@
+import 'dart:collection';
+import 'package:flutter_lyric/core/lyric_model.dart';
 import '../../components/common/state_icons.dart';
 import '../../app/theme/app_icon_size.dart';
-import '../../components/player/transport_icon.dart';
+import '../../components/player/player_composition.dart';
+import '../../components/player/dial_tint.dart';
+import '../../app/theme/player_art.dart';
+import '../../components/player/player_spectrum.dart';
+import '../../components/player/player_style_grid.dart';
+import '../../components/player/theme_stage.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_lyric/core/lyric_model.dart';
-import 'package:skeletonizer/skeletonizer.dart';
 import 'package:signals_flutter/signals_flutter.dart' hide computed;
 
 import '../../app/services/haptic_service.dart';
@@ -13,7 +18,6 @@ import '../../app/services/playlists_service.dart';
 import '../../app/services/player_service.dart';
 import '../../app/state/settings_state.dart';
 import '../../app/state/song_state.dart';
-import '../../app/theme/app_glass.dart';
 import '../../app/theme/tokens.dart';
 import '../../components/common/artwork_widget.dart';
 import '../../components/feedback/app_toast.dart';
@@ -21,8 +25,6 @@ import 'lyrics/lyric_view.dart';
 import 'widgets/player_background.dart';
 import 'widgets/player_bottom_panel.dart';
 import 'widgets/player_immersive_layout.dart';
-import 'widgets/player_header.dart';
-import '../../app/utils/format_utils.dart';
 import '../songs/show_song_detail_sheet.dart';
 
 class PlayerPage extends StatefulWidget {
@@ -53,6 +55,7 @@ class _PlayerPageState extends State<PlayerPage>
   void initState() {
     super.initState();
     _pageController.addListener(_handlePageChanged);
+    PlayerStyleSettings.ensureLoaded();
     _dismissController =
         AnimationController.unbounded(
           vsync: this,
@@ -186,12 +189,24 @@ class _PlayerPageState extends State<PlayerPage>
                   child: ValueListenableBuilder<PlayerStylePreset>(
                     valueListenable: PlayerStyleSettings.stylePreset,
                     builder: (context, stylePreset, _) {
-                      return PlayerBackground(
+                      final background = PlayerBackground(
                         songSignal: _player.currentSongSignal,
-                        brightnessOverride:
-                            stylePreset == PlayerStylePreset.immersive
-                            ? Brightness.dark
-                            : null,
+                      );
+                      if (stylePreset != PlayerStylePreset.pendolo) {
+                        return background;
+                      }
+                      return PlayerTheme(
+                        child: Builder(
+                          builder: (context) => DecoratedBox(
+                            position: DecorationPosition.foreground,
+                            decoration: BoxDecoration(
+                              gradient: PlayerArt.dialWashFor(
+                                Theme.of(context).brightness,
+                              ),
+                            ),
+                            child: background,
+                          ),
+                        ),
                       );
                     },
                   ),
@@ -199,39 +214,40 @@ class _PlayerPageState extends State<PlayerPage>
                 ValueListenableBuilder<PlayerStylePreset>(
                   valueListenable: PlayerStyleSettings.stylePreset,
                   builder: (context, outerStylePreset, child) {
-                    final themedPlayer = PlayerTheme(
-                      brightnessOverride:
-                          outerStylePreset == PlayerStylePreset.immersive
-                          ? Brightness.dark
-                          : null,
-                      child: child!,
-                    );
-                    if (outerStylePreset != PlayerStylePreset.immersive) {
-                      return themedPlayer;
-                    }
-                    return AnnotatedRegion<SystemUiOverlayStyle>(
-                      value: SystemUiOverlayStyle.light.copyWith(
-                        statusBarColor: Colors.transparent,
-                        systemNavigationBarColor: Colors.transparent,
-                        systemNavigationBarDividerColor: Colors.transparent,
+                    final content =
+                        outerStylePreset == PlayerStylePreset.pendolo
+                        ? Watch.builder(
+                            builder: (context) => DialTint(
+                              song: _player.currentSongSignal.value,
+                              child: child!,
+                            ),
+                          )
+                        : child!;
+                    return PlayerTheme(
+                      child: Builder(
+                        builder: (context) =>
+                            AnnotatedRegion<SystemUiOverlayStyle>(
+                              value:
+                                  (Theme.of(context).brightness ==
+                                              Brightness.dark
+                                          ? SystemUiOverlayStyle.light
+                                          : SystemUiOverlayStyle.dark)
+                                      .copyWith(
+                                        statusBarColor: Colors.transparent,
+                                        systemNavigationBarColor:
+                                            Colors.transparent,
+                                        systemNavigationBarDividerColor:
+                                            Colors.transparent,
+                                      ),
+                              child: content,
+                            ),
                       ),
-                      child: themedPlayer,
                     );
                   },
                   child: ValueListenableBuilder<PlayerStylePreset>(
                     valueListenable: PlayerStyleSettings.stylePreset,
                     builder: (context, stylePreset, _) {
-                      // 海报和沉浸都是通栏样式：不画公共头部，也不套 SafeArea，
-                      // 这样封面 / 背景能顶到屏幕边缘。代价是歌词页要自己把
-                      // 状态栏和导航栏的安全区补回来，见下面那个 Padding。
-                      final isFullBleed =
-                          stylePreset == PlayerStylePreset.poster ||
-                          stylePreset == PlayerStylePreset.immersive;
-                      final topInset = MediaQuery.paddingOf(context).top;
-                      final bottomInset = MediaQuery.paddingOf(context).bottom;
                       return SafeArea(
-                        top: !isFullBleed,
-                        bottom: !isFullBleed,
                         child: Column(
                           children: [
                             GestureDetector(
@@ -240,12 +256,24 @@ class _PlayerPageState extends State<PlayerPage>
                               onVerticalDragUpdate: _handleDismissDragUpdate,
                               onVerticalDragEnd: _handleDismissDragEnd,
                               onVerticalDragCancel: _handleDismissDragCancel,
-                              child: isFullBleed
-                                  ? const SizedBox.shrink()
-                                  : PlayerHeader(
-                                      songSignal: _player.currentSongSignal,
-                                      stylePreset: stylePreset,
-                                    ),
+                              child: Row(
+                                children: [
+                                  IconButton(
+                                    tooltip: '收起播放器',
+                                    onPressed: _closePlayer,
+                                    icon: const Icon(AppIcons.chevronDown),
+                                  ),
+                                  Expanded(
+                                    child: PlayerSpectrum(player: _player),
+                                  ),
+                                  IconButton(
+                                    tooltip: '播放器外观',
+                                    onPressed: () =>
+                                        showPlayerStylePickerSheet(context),
+                                    icon: const Icon(AppIcons.moreHorizontal),
+                                  ),
+                                ],
+                              ),
                             ),
                             Expanded(
                               child: PageView(
@@ -269,15 +297,7 @@ class _PlayerPageState extends State<PlayerPage>
                                   _PageTickerGate(
                                     activePage: _activePage,
                                     page: 1,
-                                    child: isFullBleed
-                                        ? Padding(
-                                            padding: EdgeInsets.only(
-                                              top: topInset,
-                                              bottom: bottomInset,
-                                            ),
-                                            child: const PlayerLyricsView(),
-                                          )
-                                        : const PlayerLyricsView(),
+                                    child: const PlayerLyricsView(),
                                   ),
                                 ],
                               ),
@@ -357,239 +377,141 @@ class _PlayerView extends StatelessWidget {
   Widget build(BuildContext context) {
     return ValueListenableBuilder<PlayerStylePreset>(
       valueListenable: PlayerStyleSettings.stylePreset,
-      builder: (context, stylePreset, _) {
-        final mq = MediaQuery.of(context);
-        final isTabletLandscape =
-            mq.orientation == Orientation.landscape && mq.size.width >= 900;
-        if (!isTabletLandscape) {
-          if (stylePreset == PlayerStylePreset.poster) {
-            return _PosterPlayerLayout(player: player);
-          }
-          if (stylePreset == PlayerStylePreset.immersive) {
-            return PlayerImmersiveLayout(player: player);
-          }
-          return _MobilePlayerLayout(
-            player: player,
-            stylePreset: stylePreset,
-            onTapLyrics: onTapLyrics,
-          );
-        }
-        return _TabletLandscapePlayerLayout(
-          player: player,
-          stylePreset: stylePreset,
-          onTapLyrics: onTapLyrics,
-        );
-      },
-    );
-  }
-}
-
-class _MobilePlayerLayout extends StatelessWidget {
-  final PlayerService player;
-  final PlayerStylePreset stylePreset;
-  final VoidCallback onTapLyrics;
-
-  const _MobilePlayerLayout({
-    required this.player,
-    required this.stylePreset,
-    required this.onTapLyrics,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final spec = _PlayerLayoutSpec.fromPreset(stylePreset);
-    return Column(
-      children: [
-        Spacer(flex: spec.topSpacerFlex),
-        _PlayerArtwork(
-          songSignal: player.currentSongSignal,
-          stylePreset: stylePreset,
-        ),
-        if (spec.middleSpacerFlex > 0) Spacer(flex: spec.middleSpacerFlex),
-        PlayerBottomPanel(
-          player: player,
-          stylePreset: stylePreset,
-          onTapLyrics: onTapLyrics,
-        ),
-      ],
-    );
-  }
-}
-
-class _TabletLandscapePlayerLayout extends StatelessWidget {
-  final PlayerService player;
-  final PlayerStylePreset stylePreset;
-  final VoidCallback onTapLyrics;
-
-  const _TabletLandscapePlayerLayout({
-    required this.player,
-    required this.stylePreset,
-    required this.onTapLyrics,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    const lyricRadius = 24.0;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(24, 8, 24, 12),
-      child: Row(
-        children: [
-          Expanded(
-            flex: 5,
-            child: Column(
+      builder: (context, stylePreset, _) => LayoutBuilder(
+        builder: (context, box) {
+          final wide = box.maxWidth > box.maxHeight && box.maxWidth >= 720;
+          final body = stylePreset == PlayerStylePreset.immersive
+              ? PlayerImmersiveLayout(player: player, wide: wide)
+              : Watch.builder(
+                  builder: (context) {
+                    final song = player.currentSongSignal.value;
+                    return PlayerComposition(
+                      style: stylePreset,
+                      title: song?.title ?? '',
+                      artist: song?.artist ?? '',
+                      favorite: _PlayerFavoriteButton(song: song),
+                      stage: stylePreset == PlayerStylePreset.poster
+                          ? _PosterArtwork(songSignal: player.currentSongSignal)
+                          : _LiveStage(
+                              player: player,
+                              song: song,
+                              style: stylePreset,
+                              onTapLyrics: onTapLyrics,
+                            ),
+                      lyrics: wide || stylePreset == PlayerStylePreset.pendolo
+                          ? null
+                          : MiniLyricsPreview(
+                              stylePreset: stylePreset,
+                              onTap: onTapLyrics,
+                            ),
+                      controls: stylePreset.capabilities.customBottomActions
+                          ? PlayerBottomPanel(
+                              player: player,
+                              stylePreset: stylePreset,
+                              onTapLyrics: onTapLyrics,
+                              showMiniLyrics: false,
+                            )
+                          : Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                PlayerSeekBar(
+                                  player: player,
+                                  stylePreset: stylePreset,
+                                ),
+                                PlayerTransportRow(player: player),
+                                AppSpacing.gapMd,
+                              ],
+                            ),
+                    );
+                  },
+                );
+          if (!wide) return body;
+          return ValueListenableBuilder<bool>(
+            valueListenable: PlayerStyleSettings.lyricsWide,
+            builder: (context, large, child) => Row(
               children: [
-                const Spacer(),
+                Expanded(flex: 5, child: child!),
                 Expanded(
-                  flex: 8,
-                  child: Center(
-                    child: _PlayerArtwork(
-                      songSignal: player.currentSongSignal,
-                      stylePreset: stylePreset,
-                    ),
-                  ),
+                  flex: large && box.maxWidth >= 832 ? 8 : 5,
+                  child: const PlayerLyricsView(),
                 ),
-                const SizedBox(height: 20),
-                PlayerHeader(
-                  songSignal: player.currentSongSignal,
-                  stylePreset: stylePreset,
-                ),
-                const SizedBox(height: 8),
-                // Playback controls were missing entirely in tablet landscape.
-                // Reuse the panel (without its mini-lyrics, since full lyrics
-                // already show on the right).
-                PlayerBottomPanel(
-                  player: player,
-                  stylePreset: stylePreset,
-                  onTapLyrics: onTapLyrics,
-                  showMiniLyrics: false,
-                ),
-                const Spacer(),
               ],
             ),
-          ),
-          const SizedBox(width: 24),
-          Expanded(
-            flex: 6,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(lyricRadius),
-              child: Container(
-                color: Theme.of(
-                  context,
-                ).colorScheme.surface.withValues(alpha: 0.16),
-                child: const PlayerLyricsView(),
-              ),
-            ),
-          ),
-        ],
+            child: body,
+          );
+        },
       ),
     );
   }
 }
 
-class _PlayerLayoutSpec {
-  final int topSpacerFlex;
-  final int middleSpacerFlex;
-
-  const _PlayerLayoutSpec({
-    required this.topSpacerFlex,
-    required this.middleSpacerFlex,
-  });
-
-  factory _PlayerLayoutSpec.fromPreset(PlayerStylePreset preset) {
-    switch (preset) {
-      // 沉浸样式在手机上走 PlayerImmersiveLayout，用不到这个 spec；
-      // 平板横屏仍会落到通用布局，所以照 poster 给一份。
-      case PlayerStylePreset.immersive:
-      case PlayerStylePreset.poster:
-        return const _PlayerLayoutSpec(topSpacerFlex: 1, middleSpacerFlex: 1);
-      case PlayerStylePreset.classic:
-        return const _PlayerLayoutSpec(topSpacerFlex: 1, middleSpacerFlex: 1);
-    }
-  }
+class _LyricTexts extends UnmodifiableListView<String> {
+  _LyricTexts(List<LyricLine> lines) : super(lines.map((line) => line.text));
 }
 
-class _PosterPlayerLayout extends StatelessWidget {
+class _LiveStage extends StatelessWidget {
+  const _LiveStage({
+    required this.player,
+    required this.song,
+    required this.style,
+    required this.onTapLyrics,
+  });
   final PlayerService player;
-
-  const _PosterPlayerLayout({required this.player});
-
+  final SongEntity? song;
+  final PlayerStylePreset style;
+  final VoidCallback onTapLyrics;
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final mq = MediaQuery.of(context);
-    final bottomInset = MediaQuery.paddingOf(context).bottom;
-    return Watch.builder(
-      builder: (context) {
-        final song = player.currentSongSignal.value;
-        final title = song?.title.trim().isNotEmpty == true
-            ? song!.title.trim()
-            : '未知歌曲';
-        final artist = song?.artist.trim().isNotEmpty == true
-            ? song!.artist.trim()
-            : '未知艺术家';
-        return Column(
-          children: [
-            _PosterArtwork(songSignal: player.currentSongSignal),
-            Expanded(
-              child: Container(
-                width: double.infinity,
-                padding: EdgeInsets.fromLTRB(
-                  24,
-                  mq.size.height < 760 ? 12 : 18,
-                  24,
-                  bottomInset > 20 ? bottomInset + 8 : 18,
-                ),
-                // Transparent so the cover-color + 流光 background shows through,
-                // matching the lyrics page (no solid white panel).
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Spacer(flex: 3),
-                    Skeletonizer(
-                      enabled: song == null,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: scheme.onSurface,
-                              fontSize: 23,
-                              fontWeight: FontWeight.w800,
-                              height: 1.05,
-                            ),
-                          ),
-                          const SizedBox(height: 5),
-                          Text(
-                            artist,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: scheme.onSurface.withValues(alpha: 0.86),
-                              fontSize: 15,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          const SizedBox(height: 18),
-                          _PosterLyricsPreview(),
-                        ],
-                      ),
-                    ),
-                    const Spacer(flex: 2),
-                    _PosterMetaRow(player: player, song: song),
-                    const SizedBox(height: 2),
-                    _PosterSeekBar(player: player),
-                    const SizedBox(height: 8),
-                    _PosterControls(player: player),
-                  ],
-                ),
-              ),
+    final cover = LayoutBuilder(
+      builder: (context, box) => song == null
+          ? const Icon(AppIcons.musicNote)
+          : ArtworkWidget(
+              song: song!,
+              size: box.biggest.shortestSide,
+              borderRadius: 0,
+              preferOriginal: true,
+              keepPreviousUntilLoaded: true,
+              placeholder: const Center(child: Icon(AppIcons.musicNote)),
             ),
-          ],
-        );
-      },
+    );
+    final motion = PlayerStyleSettings.motion[style];
+    if (motion == null) return ThemeStage(style: style, cover: cover);
+    return ValueListenableBuilder<bool>(
+      valueListenable: motion,
+      builder: (context, enabled, _) => Watch.builder(
+        builder: (context) {
+          final dial = style == PlayerStylePreset.pendolo;
+          final lyrics = LyricsService.instance;
+          final lines = dial ? lyrics.lyricModelSignal.value?.lines : null;
+          final duration =
+              (dial ||
+                  style == PlayerStylePreset.cassette ||
+                  style == PlayerStylePreset.vinyl)
+              ? player.durationSignal.value?.inMilliseconds ??
+                    song?.durationMs ??
+                    0
+              : 0;
+          final progress = duration > 0
+              ? (player.positionSignal.value.inMilliseconds / duration).clamp(
+                  0.0,
+                  1.0,
+                )
+              : 0.0;
+          return GestureDetector(
+            onTap: dial ? onTapLyrics : null,
+            child: ThemeStage(
+              style: style,
+              cover: cover,
+              playing: enabled && player.isPlayingSignal.value,
+              progress: progress,
+              lines: lines == null ? const [] : _LyricTexts(lines),
+              active: lines == null || lines.isEmpty
+                  ? 0
+                  : lyrics.activeIndexSignal.value.clamp(0, lines.length - 1),
+            ),
+          );
+        },
+      ),
     );
   }
 }
@@ -601,13 +523,11 @@ class _PosterArtwork extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final screenHeight = MediaQuery.sizeOf(context).height;
-    final heroHeight = (screenHeight * 0.46).clamp(270.0, 430.0);
     return Watch.builder(
       builder: (context) {
         final song = songSignal.value;
         return SizedBox(
-          height: heroHeight,
+          height: double.infinity,
           width: double.infinity,
           // Fade the cover's bottom to transparent so it dissolves into the
           // cover-color + 流光 background below (instead of a hard edge / white).
@@ -628,25 +548,15 @@ class _PosterArtwork extends StatelessWidget {
                         ? constraints.maxWidth
                         : constraints.maxHeight;
                     final child = song == null
-                        ? Skeletonizer(
-                            enabled: true,
-                            child: _ArtworkPlaceholder(
-                              border: BorderRadius.zero,
-                              label: '',
-                            ),
-                          )
+                        ? const Center(child: Icon(AppIcons.musicNote))
                         : ArtworkWidget(
                             song: song,
                             size: boxSize,
                             borderRadius: 0,
                             preferOriginal: true,
                             keepPreviousUntilLoaded: true,
-                            placeholder: Skeletonizer(
-                              enabled: true,
-                              child: _ArtworkPlaceholder(
-                                border: BorderRadius.zero,
-                                label: song.title,
-                              ),
+                            placeholder: const Center(
+                              child: Icon(AppIcons.musicNote),
                             ),
                           );
                     return ClipRect(
@@ -678,126 +588,16 @@ class _PosterArtwork extends StatelessWidget {
   }
 }
 
-class _PosterLyricsPreview extends StatelessWidget {
-  const _PosterLyricsPreview();
-
-  @override
-  Widget build(BuildContext context) {
-    return Watch.builder(
-      builder: (context) {
-        final lyrics = LyricsService.instance;
-        final snap = lyrics.snapshotSignal.value;
-        final model = lyrics.lyricModelSignal.value;
-        final lines = model?.lines ?? const <LyricLine>[];
-        final active = lyrics.activeIndexSignal.value;
-        // No skeleton: keep blank while loading a new song's lyrics, show the
-        // real lines as soon as they arrive.
-        if (snap.status == LyricsLoadStatus.loading && lines.isEmpty) {
-          return const SizedBox.shrink();
-        }
-        if (lines.isEmpty) {
-          // Don't echo the song title/artist here — they already show in the
-          // header above; use neutral placeholders to avoid duplication.
-          return const Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _PosterLyricLine(text: '暂无歌词', active: true),
-              SizedBox(height: 8),
-              _PosterLyricLine(text: '纯音乐或未匹配到歌词', active: false),
-              SizedBox(height: 8),
-              _PosterLyricLine(text: ' ', active: false),
-            ],
-          );
-        }
-
-        final base = (active >= 0 && active < lines.length) ? active : 0;
-        String lineAt(int index) {
-          if (index < 0 || index >= lines.length) return ' ';
-          return lines[index].text.trim().isEmpty ? ' ' : lines[index].text;
-        }
-
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _PosterLyricLine(text: lineAt(base - 1), active: false),
-            const SizedBox(height: 8),
-            _PosterLyricLine(text: lineAt(base), active: true),
-            const SizedBox(height: 8),
-            _PosterLyricLine(text: lineAt(base + 1), active: false),
-          ],
-        );
-      },
-    );
-  }
-}
-
-class _PosterLyricLine extends StatelessWidget {
-  final String text;
-  final bool active;
-
-  const _PosterLyricLine({required this.text, required this.active});
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Text(
-      text,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: TextStyle(
-        color: active
-            ? scheme.onSurface.withValues(alpha: 0.92)
-            : scheme.onSurfaceVariant.withValues(alpha: 0.68),
-        fontSize: active ? 18 : 15,
-        fontWeight: active ? FontWeight.w800 : FontWeight.w600,
-        height: 1.15,
-      ),
-    );
-  }
-}
-
-class _PosterMetaRow extends StatelessWidget {
-  final PlayerService player;
+class _PlayerFavoriteButton extends StatefulWidget {
   final SongEntity? song;
 
-  const _PosterMetaRow({required this.player, required this.song});
+  const _PlayerFavoriteButton({required this.song});
 
   @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Row(
-      children: [
-        _PosterFavoriteButton(song: song),
-        const Spacer(),
-        IconButton(
-          visualDensity: const VisualDensity(horizontal: -4, vertical: -4),
-          padding: EdgeInsets.zero,
-          constraints: const BoxConstraints.tightFor(
-            width: AppIconSize.tapTarget,
-            height: AppIconSize.tapTarget,
-          ),
-          icon: Icon(
-            AppIcons.menu,
-            color: scheme.onSurface.withValues(alpha: 0.72),
-            size: 24,
-          ),
-          onPressed: () => showPlayerPlaylistSheet(context, player),
-        ),
-      ],
-    );
-  }
+  State<_PlayerFavoriteButton> createState() => _PlayerFavoriteButtonState();
 }
 
-class _PosterFavoriteButton extends StatefulWidget {
-  final SongEntity? song;
-
-  const _PosterFavoriteButton({required this.song});
-
-  @override
-  State<_PosterFavoriteButton> createState() => _PosterFavoriteButtonState();
-}
-
-class _PosterFavoriteButtonState extends State<_PosterFavoriteButton> {
+class _PlayerFavoriteButtonState extends State<_PlayerFavoriteButton> {
   final PlaylistsService _playlists = PlaylistsService.instance;
   bool _favoriteReady = false;
   bool _isFavorite = false;
@@ -811,7 +611,7 @@ class _PosterFavoriteButtonState extends State<_PosterFavoriteButton> {
   }
 
   @override
-  void didUpdateWidget(covariant _PosterFavoriteButton oldWidget) {
+  void didUpdateWidget(covariant _PlayerFavoriteButton oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.song?.id != widget.song?.id) {
       _favoriteReady = false;
@@ -886,338 +686,6 @@ class _PosterFavoriteButtonState extends State<_PosterFavoriteButton> {
             : Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.72),
       ),
       onPressed: widget.song == null || _loading ? null : _toggleFavorite,
-    );
-  }
-}
-
-class _PosterSeekBar extends StatefulWidget {
-  final PlayerService player;
-
-  const _PosterSeekBar({required this.player});
-
-  @override
-  State<_PosterSeekBar> createState() => _PosterSeekBarState();
-}
-
-class _PosterSeekBarState extends State<_PosterSeekBar> with SignalsMixin {
-  late final _dragValue = createSignal<double?>(null);
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Watch.builder(
-      builder: (context) {
-        final position = widget.player.positionSignal.value;
-        final duration = widget.player.durationSignal.value;
-        final totalMs = duration?.inMilliseconds ?? 0;
-        final max = totalMs <= 0 ? 1.0 : totalMs.toDouble();
-        final currentMs = position.inMilliseconds.clamp(0, max.toInt()).toInt();
-        final value = (_dragValue.value ?? currentMs.toDouble()).clamp(0, max);
-        return Column(
-          children: [
-            Row(
-              children: [
-                SizedBox(
-                  width: 48,
-                  child: Text(
-                    formatClock(Duration(milliseconds: currentMs)),
-                    style: TextStyle(
-                      color: scheme.onSurfaceVariant.withValues(alpha: 0.78),
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-                Expanded(
-                  child: SliderTheme(
-                    data: SliderTheme.of(context).copyWith(
-                      trackHeight: 3,
-                      thumbShape: const RoundSliderThumbShape(
-                        enabledThumbRadius: 6,
-                      ),
-                      overlayShape: const RoundSliderOverlayShape(
-                        overlayRadius: 12,
-                      ),
-                      activeTrackColor: scheme.onSurface.withValues(
-                        alpha: 0.64,
-                      ),
-                      inactiveTrackColor: scheme.onSurface.withValues(
-                        alpha: 0.14,
-                      ),
-                      thumbColor: scheme.onSurface,
-                    ),
-                    child: Slider(
-                      value: value.toDouble(),
-                      min: 0,
-                      max: max,
-                      onChanged: totalMs <= 0
-                          ? null
-                          : (next) => _dragValue.value = next,
-                      onChangeEnd: totalMs <= 0
-                          ? null
-                          : (next) {
-                              _dragValue.value = null;
-                              widget.player.seek(
-                                Duration(milliseconds: next.round()),
-                              );
-                            },
-                    ),
-                  ),
-                ),
-                SizedBox(
-                  width: 48,
-                  child: Text(
-                    formatClock(duration),
-                    textAlign: TextAlign.right,
-                    style: TextStyle(
-                      color: scheme.onSurfaceVariant.withValues(alpha: 0.78),
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            Container(
-              height: 1,
-              margin: const EdgeInsets.only(top: 2),
-              color: scheme.onSurface.withValues(alpha: 0.04),
-            ),
-          ],
-        );
-      },
-    );
-  }
-}
-
-class _PosterControls extends StatelessWidget {
-  final PlayerService player;
-
-  const _PosterControls({required this.player});
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final iconColor = scheme.onSurface;
-    return Watch.builder(
-      builder: (context) {
-        final playing = player.isPlayingSignal.value;
-        return Row(
-          mainAxisAlignment: MainAxisAlignment.spaceAround,
-          children: [
-            IconButton(
-              iconSize: AppIconSize.navigation,
-              color: iconColor,
-              icon: Icon(switch (player.playbackModeSignal.value) {
-                PlaybackMode.shuffle => AppIcons.shuffle,
-                PlaybackMode.loop => AppIcons.repeat,
-                PlaybackMode.single => AppIcons.repeatOnce,
-              }),
-              onPressed: player.cyclePlaybackMode,
-            ),
-            IconButton(
-              iconSize: AppIconSize.skip,
-              color: iconColor,
-              icon: const Icon(AppIconsFilled.skipPrevious),
-              onPressed: player.previous,
-            ),
-            IconButton(
-              iconSize: AppIconSize.play,
-              color: iconColor,
-              icon: TransportIcon(
-                playing ? AppIconsFilled.pause : AppIconsFilled.play,
-                size: AppIconSize.play,
-                color: iconColor,
-              ),
-              onPressed: player.togglePlayPause,
-            ),
-            IconButton(
-              iconSize: AppIconSize.skip,
-              color: iconColor,
-              icon: const Icon(AppIconsFilled.skipNext),
-              onPressed: player.next,
-            ),
-            IconButton(
-              iconSize: AppIconSize.navigation,
-              color: iconColor,
-              icon: const Icon(AppIcons.moreVertical),
-              onPressed: () => _showPosterSongDetailSheet(context, player),
-            ),
-          ],
-        );
-      },
-    );
-  }
-}
-
-void _showPosterSongDetailSheet(BuildContext context, PlayerService player) {
-  final song = player.currentSong.value;
-  if (song == null) {
-    AppToast.show(context, '暂无歌曲');
-    return;
-  }
-  showSongDetailSheet(context, song: song, enablePlayerAppearanceEntry: true);
-}
-
-class _PlayerArtwork extends StatelessWidget {
-  final Signal<SongEntity?> songSignal;
-  final PlayerStylePreset stylePreset;
-
-  const _PlayerArtwork({required this.songSignal, required this.stylePreset});
-
-  @override
-  Widget build(BuildContext context) {
-    final isTabletLayout = MediaQuery.sizeOf(context).width >= 720;
-    return Watch.builder(
-      builder: (context) {
-        final song = songSignal.value;
-        final isPlaying = PlayerService.instance.isPlayingSignal.value;
-        final spec = _ArtworkSpec.fromPreset(stylePreset, isTabletLayout);
-        final border = BorderRadius.all(Radius.circular(spec.borderRadius));
-        final maxSize = spec.maxSize;
-        if (song == null) {
-          return Padding(
-            padding: EdgeInsets.symmetric(horizontal: spec.horizontalInset),
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final size = constraints.maxWidth;
-                final boxSize = size < maxSize ? size : maxSize;
-                return Center(
-                  child: SizedBox(
-                    width: boxSize,
-                    height: boxSize,
-                    child: _ArtworkShadowContainer(
-                      border: border,
-                      child: _ArtworkPlaceholder(border: border, label: ''),
-                    ),
-                  ),
-                );
-              },
-            ),
-          );
-        }
-        return Padding(
-          padding: EdgeInsets.symmetric(horizontal: spec.horizontalInset),
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final size = constraints.maxWidth;
-              final boxSize = size < maxSize ? size : maxSize;
-              return Center(
-                child: AnimatedScale(
-                  scale: isPlaying ? 1.0 : 0.94,
-                  duration: AppMotion.slow,
-                  curve: AppMotion.curve,
-                  child: SizedBox(
-                    width: boxSize,
-                    height: boxSize,
-                    child: _ArtworkShadowContainer(
-                      border: border,
-                      child: ArtworkWidget(
-                        song: song,
-                        size: boxSize,
-                        borderRadius: spec.borderRadius,
-                        preferOriginal: true,
-                        keepPreviousUntilLoaded: true,
-                        placeholder: _ArtworkPlaceholder(
-                          border: border,
-                          label: song.title,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              );
-            },
-          ),
-        );
-      },
-    );
-  }
-}
-
-class _ArtworkSpec {
-  final double borderRadius;
-  final double horizontalInset;
-  final double maxSize;
-
-  const _ArtworkSpec({
-    required this.borderRadius,
-    required this.horizontalInset,
-    required this.maxSize,
-  });
-
-  factory _ArtworkSpec.fromPreset(PlayerStylePreset preset, bool isTablet) {
-    switch (preset) {
-      case PlayerStylePreset.immersive:
-      case PlayerStylePreset.poster:
-        return _ArtworkSpec(
-          borderRadius: 0,
-          horizontalInset: 0,
-          maxSize: isTablet ? 360 : double.infinity,
-        );
-      case PlayerStylePreset.classic:
-        return _ArtworkSpec(
-          borderRadius: AppRadii.cover,
-          horizontalInset: 28,
-          maxSize: isTablet ? 320 : double.infinity,
-        );
-    }
-  }
-}
-
-class _ArtworkShadowContainer extends StatelessWidget {
-  final BorderRadius border;
-  final Widget child;
-
-  const _ArtworkShadowContainer({required this.border, required this.child});
-
-  @override
-  Widget build(BuildContext context) {
-    final brightness = Theme.of(context).brightness;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: border,
-        boxShadow: AppGlass.coverShadow(brightness),
-      ),
-      child: LiquidGlassSurface(
-        borderRadius: border,
-        fillColor: Colors.transparent,
-        enableGlass: true,
-        enableBlur: false,
-        showShadow: false,
-        strongRim: true,
-        rimWidth: 1.0,
-        child: child,
-      ),
-    );
-  }
-}
-
-class _ArtworkPlaceholder extends StatelessWidget {
-  final BorderRadius border;
-  final String label;
-
-  const _ArtworkPlaceholder({required this.border, required this.label});
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final text = label.trim().isEmpty ? '?' : label.trim().substring(0, 1);
-    return Container(
-      decoration: BoxDecoration(
-        borderRadius: border,
-        color: scheme.primary.withValues(alpha: 0.12),
-      ),
-      child: Center(
-        child: Text(
-          text.toUpperCase(),
-          style: TextStyle(
-            fontSize: 48,
-            fontWeight: FontWeight.w700,
-            color: scheme.primary,
-          ),
-        ),
-      ),
     );
   }
 }

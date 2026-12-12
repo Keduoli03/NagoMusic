@@ -164,6 +164,27 @@ class _ParticleCoverState extends State<ParticleCover>
       image = assetName != null
           ? await _loadAssetCoverBitmap(assetName, decodeWidth)
           : await _loadCoverBitmap(widget.song!, decodeWidth);
+      if (image != null && image.width != image.height) {
+        final original = image;
+        final side = math.min(original.width, original.height);
+        final recorder = ui.PictureRecorder();
+        final bounds = Rect.fromLTWH(0, 0, side.toDouble(), side.toDouble());
+        Canvas(recorder).drawImageRect(
+          original,
+          bounds.shift(
+            Offset((original.width - side) / 2, (original.height - side) / 2),
+          ),
+          bounds,
+          Paint(),
+        );
+        final picture = recorder.endRecording();
+        try {
+          image = await picture.toImage(side, side);
+          original.dispose();
+        } finally {
+          picture.dispose();
+        }
+      }
     } catch (e, s) {
       AppLog.instance.w(_logTag, '封面解码失败 source=$sourceKey', e, s);
     }
@@ -512,7 +533,7 @@ class _JavaRandom {
 }
 
 Future<ui.Image?> _loadCoverBitmap(SongEntity song, int targetWidth) async {
-  final bytes = await _loadCoverBytes(song);
+  final bytes = await loadPlayerCoverBytes(song);
   if (bytes == null || bytes.isEmpty) return null;
   final codec = await ui.instantiateImageCodec(bytes, targetWidth: targetWidth);
   final frame = await codec.getNextFrame();
@@ -546,7 +567,7 @@ Future<ui.Image> _loadAssetCoverBitmap(
 /// [ArtworkWidget] 之所以稳，是因为它在原图字节拿不到时会退到
 /// `song.localCoverPath` 指向的压缩缓存文件（这个缓存写得早、写得稳），
 /// 压缩缓存也没有才最后退到内嵌 tag 提取。这里照抄同一条链路。
-Future<Uint8List?> _loadCoverBytes(SongEntity song) async {
+Future<Uint8List?> loadPlayerCoverBytes(SongEntity song) async {
   final original = await ArtworkService.instance.loadArtworkBytes(
     uri: song.uri,
     localCoverPath: song.localCoverPath,

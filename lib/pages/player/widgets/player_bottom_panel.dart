@@ -12,6 +12,7 @@ import '../../../app/services/player_service.dart';
 import '../../../app/state/settings_state.dart';
 import '../../../app/state/song_state.dart';
 import '../../../app/theme/app_glass.dart';
+import '../../../app/theme/player_art.dart';
 import '../../../app/theme/tokens.dart';
 import '../../../components/common/app_list_tile.dart';
 import '../../../components/player/transport_icon.dart';
@@ -44,34 +45,36 @@ class PlayerBottomPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     PlayerBottomActionSettings.ensureLoaded();
-    final bottomInset = MediaQuery.paddingOf(context).bottom;
-    final bottomSpacing = bottomInset > 20 ? bottomInset + 16.0 : 30.0;
     return Column(
       children: [
         if (showMiniLyrics)
-          _MiniLyricsPreview(onTap: onTapLyrics, stylePreset: stylePreset),
+          MiniLyricsPreview(onTap: onTapLyrics, stylePreset: stylePreset),
         PlayerSeekBar(player: player, stylePreset: stylePreset),
-        const SizedBox(height: 20),
+        AppSpacing.gapSm,
         _PlayerControls(player: player),
-        const SizedBox(height: 30),
+        AppSpacing.gapSm,
         _BottomActions(player: player),
-        SizedBox(height: bottomSpacing),
+        AppSpacing.gapSm,
       ],
     );
   }
 }
 
-class _MiniLyricsPreview extends StatefulWidget {
+class MiniLyricsPreview extends StatefulWidget {
   final VoidCallback onTap;
   final PlayerStylePreset stylePreset;
 
-  const _MiniLyricsPreview({required this.onTap, required this.stylePreset});
+  const MiniLyricsPreview({
+    super.key,
+    required this.onTap,
+    required this.stylePreset,
+  });
 
   @override
-  State<_MiniLyricsPreview> createState() => _MiniLyricsPreviewState();
+  State<MiniLyricsPreview> createState() => _MiniLyricsPreviewState();
 }
 
-class _MiniLyricsPreviewState extends State<_MiniLyricsPreview>
+class _MiniLyricsPreviewState extends State<MiniLyricsPreview>
     with SignalsMixin {
   static const String _prefsMiniEnabled = 'mini_lyrics_enabled';
   static const String _prefsShowTranslation = 'lyrics_view_show_translation';
@@ -116,14 +119,14 @@ class _MiniLyricsPreviewState extends State<_MiniLyricsPreview>
         final scheme = Theme.of(context).colorScheme;
         final lyrics = LyricsService.instance;
         final active = lyrics.activeIndexSignal.value;
-        final snap = lyrics.snapshotSignal.value;
         final model = lyrics.lyricModelSignal.value;
         final lines = model?.lines ?? const <LyricLine>[];
-        final alignment = _alignment.value;
-        final previewHeight = switch (widget.stylePreset) {
-          PlayerStylePreset.poster || PlayerStylePreset.immersive => 118.0,
-          PlayerStylePreset.classic => 110.0,
-        };
+        if (lines.isEmpty) return const SizedBox.shrink();
+        final alignment =
+            widget.stylePreset == PlayerStylePreset.poster ||
+                widget.stylePreset == PlayerStylePreset.magazine
+            ? 'left'
+            : _alignment.value;
         final textAlign = alignment == 'left'
             ? TextAlign.left
             : alignment == 'right'
@@ -143,48 +146,14 @@ class _MiniLyricsPreviewState extends State<_MiniLyricsPreview>
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 32),
                 child: SizedBox(
-                  height: previewHeight,
-                  child: Center(
+                  width: double.infinity,
+                  child: Align(
+                    alignment: alignment == 'left'
+                        ? Alignment.centerLeft
+                        : alignment == 'right'
+                        ? Alignment.centerRight
+                        : Alignment.center,
                     child: () {
-                      // While loading a new song's lyrics, keep the area blank
-                      // (no skeleton) — show the real lines as soon as they
-                      // arrive. If lyrics are already present, keep showing them.
-                      if (snap.status == LyricsLoadStatus.loading &&
-                          lines.isEmpty) {
-                        return const SizedBox.shrink();
-                      }
-                      if (lines.isEmpty) {
-                        return Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              '暂无歌词',
-                              style: TextStyle(
-                                fontSize: 18,
-                                fontWeight: FontWeight.w500,
-                                color: scheme.onSurface.withValues(alpha: 0.9),
-                              ),
-                              textAlign: TextAlign.center,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            const SizedBox(height: 8),
-                            Text(
-                              '纯音乐或未匹配到歌词',
-                              style: TextStyle(
-                                fontSize: 14,
-                                color: scheme.onSurfaceVariant.withValues(
-                                  alpha: 0.6,
-                                ),
-                              ),
-                              textAlign: TextAlign.center,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ],
-                        );
-                      }
-
                       final base = (active >= 0 && active < lines.length)
                           ? active
                           : 0;
@@ -304,7 +273,6 @@ class _PlayerSeekBarState extends State<PlayerSeekBar> with SignalsMixin {
         final duration = widget.player.durationSignal.value;
         final scheme = Theme.of(context).colorScheme;
         final isDragging = _dragValue.value != null;
-        final trackHeight = isDragging ? 7.0 : 4.5;
         final totalMs = duration?.inMilliseconds ?? 0;
         final max = totalMs <= 0 ? 1.0 : totalMs.toDouble();
         final currentMs = position.inMilliseconds.clamp(0, max.toInt()).toInt();
@@ -317,57 +285,69 @@ class _PlayerSeekBarState extends State<PlayerSeekBar> with SignalsMixin {
           padding: AppSpacing.page,
           child: Column(
             children: [
-              SliderTheme(
-                data: SliderTheme.of(context).copyWith(
-                  trackHeight: trackHeight,
-                  trackShape: const RoundedRectSliderTrackShape(),
-                  thumbShape: RoundSliderThumbShape(
-                    enabledThumbRadius: isDragging ? 6 : 0,
-                    elevation: 0,
-                    pressedElevation: 0,
+              ValueListenableBuilder<bool>(
+                valueListenable: PlayerStyleSettings.thinTrack,
+                builder: (context, thin, _) => SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    trackHeight: isDragging
+                        ? 7.0
+                        : thin
+                        ? PlayerArt.thinTrack
+                        : 4.5,
+                    trackShape: const RoundedRectSliderTrackShape(),
+                    thumbShape: RoundSliderThumbShape(
+                      enabledThumbRadius: isDragging ? 6 : 0,
+                      elevation: 0,
+                      pressedElevation: 0,
+                    ),
+                    overlayShape: const RoundSliderOverlayShape(
+                      overlayRadius: 14,
+                    ),
+                    activeTrackColor: scheme.onSurface.withValues(alpha: 0.92),
+                    inactiveTrackColor: scheme.onSurface.withValues(
+                      alpha: 0.16,
+                    ),
+                    thumbColor: scheme.onSurface,
+                    overlayColor: scheme.onSurface.withValues(alpha: 0.10),
                   ),
-                  overlayShape: const RoundSliderOverlayShape(
-                    overlayRadius: 14,
+                  child: Slider(
+                    value: sliderValue.clamp(0, max).toDouble(),
+                    min: 0,
+                    max: max,
+                    onChanged: totalMs <= 0
+                        ? null
+                        : (value) => _dragValue.value = value,
+                    onChangeEnd: totalMs <= 0
+                        ? null
+                        : (value) {
+                            _dragValue.value = null;
+                            widget.player.seek(
+                              Duration(milliseconds: value.round()),
+                            );
+                          },
                   ),
-                  activeTrackColor: scheme.onSurface.withValues(alpha: 0.92),
-                  inactiveTrackColor: scheme.onSurface.withValues(alpha: 0.16),
-                  thumbColor: scheme.onSurface,
-                  overlayColor: scheme.onSurface.withValues(alpha: 0.10),
-                ),
-                child: Slider(
-                  value: sliderValue.clamp(0, max).toDouble(),
-                  min: 0,
-                  max: max,
-                  onChanged: totalMs <= 0
-                      ? null
-                      : (value) => _dragValue.value = value,
-                  onChangeEnd: totalMs <= 0
-                      ? null
-                      : (value) {
-                          _dragValue.value = null;
-                          widget.player.seek(
-                            Duration(milliseconds: value.round()),
-                          );
-                        },
                 ),
               ),
               Padding(
                 padding: AppSpacing.hMd,
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      formatClock(
-                        Duration(milliseconds: displayMs),
-                        zeroText: '00:00',
+                child: SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        formatClock(
+                          Duration(milliseconds: displayMs),
+                          zeroText: '00:00',
+                        ),
+                        style: timeStyle,
                       ),
-                      style: timeStyle,
-                    ),
-                    Text(
-                      formatClock(duration, zeroText: '00:00'),
-                      style: timeStyle,
-                    ),
-                  ],
+                      Text(
+                        formatClock(duration, zeroText: '00:00'),
+                        style: timeStyle,
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ],

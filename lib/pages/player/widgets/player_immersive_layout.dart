@@ -20,43 +20,49 @@ import 'player_bottom_panel.dart';
 /// 2. **封面边缘是粒子材质**（见 [ParticleCover]）：主体保持高清原图，只有
 ///    最外一圈逐渐碎片化；切歌时旧封面飞散、新封面再聚拢回来。
 /// 3. **不自己画背景**，沿用默认样式那套封面取色流光（`PlayerBackground` 挂在
-///    `player_page.dart` 的 Stack 底层），但这一样式始终要求深色亮度，不随应用
-///    的浅色模式变成浅背景。
+///    `player_page.dart` 的 Stack 底层）。
 ///
 /// 下方保留进度条与时间，可直接拖动定位。
 class PlayerImmersiveLayout extends StatelessWidget {
-  const PlayerImmersiveLayout({super.key, required this.player});
+  const PlayerImmersiveLayout({
+    super.key,
+    required this.player,
+    this.wide = false,
+  });
+  final bool wide;
 
   final PlayerService player;
 
   @override
   Widget build(BuildContext context) {
-    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
-    final topInset = MediaQuery.viewPaddingOf(context).top;
     return Watch.builder(
       builder: (context) {
         final song = player.currentSongSignal.value;
         // 不自己画背景：沿用默认样式那套封面取色流光（PlayerBackground 在
         // player_page 的 Stack 底层），这一层保持透明。
         return Padding(
-          padding: EdgeInsets.only(
-            top: topInset + AppSpacing.xl,
-            bottom: bottomInset + AppSpacing.md,
-          ),
+          padding: AppSpacing.vSm,
           child: Column(
             children: [
-              _TitleBlock(song: song),
-              const Spacer(flex: 2),
-              _CoverStage(song: song, player: player),
-              const Spacer(flex: 3),
-              const _ImmersiveLyrics(),
-              const Spacer(flex: 2),
+              Expanded(
+                child: SingleChildScrollView(
+                  primary: false,
+                  child: Column(
+                    children: [
+                      _TitleBlock(song: song),
+                      AppSpacing.gapMd,
+                      _CoverStage(song: song, player: player),
+                      if (!wide) const _ImmersiveLyrics(),
+                    ],
+                  ),
+                ),
+              ),
               PlayerSeekBar(
                 player: player,
                 stylePreset: PlayerStylePreset.immersive,
               ),
               AppSpacing.gapXs,
-              _ImmersiveControls(player: player),
+              PlayerTransportRow(player: player),
               AppSpacing.gapSm,
               _QueueIndicator(player: player),
             ],
@@ -126,29 +132,35 @@ class _CoverStage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final side = _coverSide(MediaQuery.sizeOf(context).width);
-    return SizedBox(
-      width: side,
-      height: side,
-      child: Watch.builder(
-        builder: (context) {
-          final positionMs = player.positionSignal.value.inMilliseconds;
-          final reportedDurationMs =
-              player.durationSignal.value?.inMilliseconds ?? 0;
-          final durationMs = reportedDurationMs > 0
-              ? reportedDurationMs
-              : song?.durationMs ?? 0;
-          final progress = durationMs > 0
-              ? (positionMs / durationMs).clamp(0.0, 1.0)
-              : 0.0;
-          return ParticleCover(
-            song: song,
-            side: side,
-            playbackProgress: progress,
-            isPlaying: player.isPlayingSignal.value,
-          );
-        },
-      ),
+    return LayoutBuilder(
+      builder: (context, box) {
+        final side = _coverSide(box.maxWidth).clamp(0.0, box.maxWidth);
+        return SizedBox(
+          width: side,
+          height: side,
+          child: Watch.builder(
+            builder: (context) {
+              final positionMs = player.positionSignal.value.inMilliseconds;
+              final reportedDurationMs =
+                  player.durationSignal.value?.inMilliseconds ?? 0;
+              final durationMs = reportedDurationMs > 0
+                  ? reportedDurationMs
+                  : song?.durationMs ?? 0;
+              final progress = durationMs > 0
+                  ? (positionMs / durationMs).clamp(0.0, 1.0)
+                  : 0.0;
+              return ParticleCover(
+                song: song,
+                side: side,
+                playbackProgress: progress,
+                isPlaying:
+                    player.isPlayingSignal.value &&
+                    !MediaQuery.disableAnimationsOf(context),
+              );
+            },
+          ),
+        );
+      },
     );
   }
 }
@@ -173,11 +185,8 @@ class _ImmersiveLyrics extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      height: _height,
-      // 极端情况下（三行都因为超长被迫换行到 2 行）内容可能撑破这个高度；
-      // 裁掉多出来的部分，不让它把周围布局重新顶起来——静默裁切好过布局
-      // 抖动，这类超长行本来就不常见。
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: _height),
       child: ClipRect(
         child: Watch.builder(
           builder: (context) {
@@ -273,8 +282,8 @@ class _LyricRow extends StatelessWidget {
 
 // ---------------------------------------------------------------- 控制区
 
-class _ImmersiveControls extends StatelessWidget {
-  const _ImmersiveControls({required this.player});
+class PlayerTransportRow extends StatelessWidget {
+  const PlayerTransportRow({super.key, required this.player});
 
   final PlayerService player;
 
@@ -303,13 +312,12 @@ class _ImmersiveControls extends StatelessWidget {
               icon: const Icon(AppIconsFilled.skipPrevious),
               onPressed: player.previous,
             ),
-            IconButton(
+            IconButton.filled(
               iconSize: AppIconSize.play,
-              color: color,
               icon: TransportIcon(
                 playing ? AppIconsFilled.pause : AppIconsFilled.play,
                 size: AppIconSize.play,
-                color: color,
+                color: Theme.of(context).colorScheme.onPrimary,
               ),
               onPressed: player.togglePlayPause,
             ),

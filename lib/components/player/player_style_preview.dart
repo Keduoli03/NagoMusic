@@ -1,536 +1,222 @@
 import 'package:flutter/material.dart';
-import 'package:nagomusic/app/theme/app_icons.dart';
 
-import '../../app/state/settings_state.dart';
+import '../../app/state/settings_player_style_state.dart';
+import '../../app/state/song_state.dart';
+import '../../app/theme/player_art.dart';
+import '../../app/theme/tokens.dart';
 import '../../pages/player/widgets/particle_cover.dart';
+import '../../pages/player/widgets/player_background.dart';
+import '../common/artwork_widget.dart';
+import 'player_composition.dart';
+import 'dial_tint.dart';
+import 'player_spectrum.dart';
+import 'theme_stage.dart';
 
-/// Mini preview of the player UI for a given [PlayerStylePreset].
-///
-/// Used by the player-style picker (with its own gradient card background) and
-/// by the 流光 settings preview (`fill: true`, transparent — sits over the real
-/// dynamic background). [lyricsOnly] renders the lyrics-page mock instead of the
-/// player, so the 流光 preview can show "player + lyrics" side by side.
 class PlayerStylePreview extends StatelessWidget {
-  final PlayerStylePreset preset;
-  final bool selected;
-  final bool fill;
-  final bool lyricsOnly;
-
-  static const String _sampleTitle = '逆光';
-  static const String _sampleArtist = '孙燕姿';
-  static const String sampleCoverAsset =
-      'assets/preview/style_preview_cover.jpg';
-  static const String _coverAsset = sampleCoverAsset;
-
   const PlayerStylePreview({
     super.key,
     required this.preset,
     this.selected = true,
     this.fill = false,
     this.lyricsOnly = false,
+    this.song,
   });
+  final PlayerStylePreset preset;
+  final bool selected;
+  final bool fill;
+  final bool lyricsOnly;
+  final SongEntity? song;
+  static const sampleCoverAsset = 'assets/preview/style_preview_cover.jpg';
+  static const _lines = ['有一束光 那瞬间', '是什么痛得刺眼', '你的视线 是谅解'];
 
   @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final accent = selected ? scheme.primary : scheme.secondary;
-    final content = lyricsOnly
-        ? preset == PlayerStylePreset.immersive
-              ? Theme(
-                  data: _immersiveTheme(context, accent),
-                  child: Builder(builder: _lyricsPage),
-                )
-              : _lyricsPage(context)
-        : switch (preset) {
-            PlayerStylePreset.classic => _classicPreview(context, accent),
-            PlayerStylePreset.poster => _posterPreview(context, accent),
-            PlayerStylePreset.immersive => _immersivePreview(context, accent),
-          };
+  Widget build(BuildContext context) =>
+      PlayerTheme(child: Builder(builder: _preview));
 
-    // Over the real 流光: no own background / aspect / clip (parent provides).
-    if (fill) return content;
-
-    final previewScheme = preset == PlayerStylePreset.immersive
-        ? ColorScheme.fromSeed(seedColor: accent, brightness: Brightness.dark)
-        : scheme;
-    final bg = Color.alphaBlend(
-      accent.withValues(alpha: selected ? 0.20 : 0.12),
-      previewScheme.surfaceContainerHighest,
-    );
-    final size = MediaQuery.sizeOf(context);
-    final portraitRatio = size.shortestSide / size.longestSide;
-    return AspectRatio(
-      aspectRatio: portraitRatio,
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(14),
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [bg, previewScheme.surface.withValues(alpha: 0.90)],
+  Widget _preview(BuildContext context) {
+    final theme = Theme.of(context);
+    final dial = preset == PlayerStylePreset.pendolo;
+    final scheme = theme.colorScheme;
+    final content = Theme(
+      data: theme.copyWith(
+        colorScheme: scheme,
+        iconTheme: theme.iconTheme.copyWith(color: scheme.onSurface),
+      ),
+      child: MediaQuery.withNoTextScaling(
+        child: TickerMode(
+          enabled: false,
+          child: IgnorePointer(
+            child: FittedBox(
+              fit: BoxFit.contain,
+              child: SizedBox(
+                width: PlayerArt.previewWidth,
+                height: PlayerArt.previewHeight,
+                child: DefaultTextStyle.merge(
+                  style: TextStyle(color: scheme.onSurface),
+                  child: dial
+                      ? DialTint(
+                          song: song,
+                          sample: sampleCoverAsset,
+                          child: Builder(builder: _screen),
+                        )
+                      : Builder(builder: _screen),
+                ),
+              ),
             ),
           ),
-          child: content,
         ),
       ),
     );
-  }
-
-  Widget _lyricsPage(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _lyricLine(context, '不解释 低着头沉默', size: 8),
-          const SizedBox(height: 10),
-          _lyricLine(context, '我该相信你很爱我', size: 8),
-          const SizedBox(height: 10),
-          _lyricLine(context, '有一束光 那瞬间', size: 8),
-          const SizedBox(height: 10),
-          _lyricLine(context, '是什么痛得刺眼', active: true, size: 11),
-          const SizedBox(height: 10),
-          _lyricLine(context, '你的视线 是谅解', size: 8),
-          const SizedBox(height: 10),
-          _lyricLine(context, '为什么舍不得熄灭', size: 8),
-        ],
-      ),
-    );
-  }
-
-  Widget _classicPreview(BuildContext context, Color accent) {
-    final scheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(9, 8, 9, 9),
-      child: Column(
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Icon(
-                AppIcons.chevronDown,
-                size: 12,
-                color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
-              ),
-              Icon(
-                AppIcons.moreHorizontal,
-                size: 12,
-                color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          _titleText(context, _sampleTitle, size: 9),
-          const SizedBox(height: 2),
-          _titleText(context, _sampleArtist, size: 7, secondary: true),
-          const Spacer(),
-          _cover(accent, size: 62, radius: 8),
-          const Spacer(),
-          _lyricLine(context, '是什么痛得刺眼', active: true, size: 8),
-          const Spacer(),
-          _progress(context, times: true),
-          const SizedBox(height: 8),
-          _controls(context, accent),
-          const SizedBox(height: 8),
-          _bottomActions(context),
-        ],
-      ),
-    );
-  }
-
-  /// 「沉浸」样式直接复用真实播放器的粒子封面，并保持同样的标题、歌词、
-  /// 进度条和控制区顺序。这里固定使用深色配色，对应真实播放器不受应用浅色
-  /// 模式影响的行为。
-  Widget _immersivePreview(BuildContext context, Color accent) {
-    final darkTheme = _immersiveTheme(context, accent);
-    final darkScheme = darkTheme.colorScheme;
-    return Theme(
-      data: darkTheme,
-      child: Builder(
-        builder: (context) => Padding(
-          padding: const EdgeInsets.fromLTRB(9, 8, 9, 9),
-          child: Column(
-            children: [
-              Text(
-                _sampleTitle,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontFamily: 'serif',
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  color: darkScheme.onSurface,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                _sampleArtist,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontFamily: 'serif',
-                  fontSize: 7,
-                  fontWeight: FontWeight.w600,
-                  color: darkScheme.onSurface.withValues(alpha: 0.82),
-                ),
-              ),
-              const SizedBox(height: 7),
-              Expanded(
-                flex: 5,
-                child: Center(
-                  child: AspectRatio(
-                    aspectRatio: 1,
-                    child: LayoutBuilder(
-                      builder: (context, constraints) => ParticleCover.asset(
-                        assetName: _coverAsset,
-                        side: constraints.maxWidth,
-                        playbackProgress: 0.68,
-                        isPlaying: true,
-                      ),
+    if (fill) return content;
+    return AspectRatio(
+      aspectRatio: PlayerArt.previewWidth / PlayerArt.previewHeight,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: dial
+              ? PlayerArt.dialWashFor(scheme.brightness)
+              : LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Color.alphaBlend(
+                      scheme.primary.withValues(alpha: selected ? 0.2 : 0.1),
+                      scheme.surface,
                     ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 5),
-              _lyricLine(context, '有一束光 那瞬间', size: 7),
-              const SizedBox(height: 4),
-              _lyricLine(context, '是什么痛得刺眼', active: true, size: 9),
-              const SizedBox(height: 4),
-              _lyricLine(context, '你的视线 是谅解', size: 7),
-              const Spacer(),
-              _progress(context, times: true),
-              const SizedBox(height: 6),
-              _immersiveControls(context),
-              const SizedBox(height: 5),
-              _lyricLine(context, '12/80', size: 6),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  ThemeData _immersiveTheme(BuildContext context, Color accent) {
-    return ThemeData.from(
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: accent,
-        brightness: Brightness.dark,
-      ),
-      textTheme: Theme.of(context).textTheme,
-      useMaterial3: true,
-    );
-  }
-
-  Widget _immersiveControls(BuildContext context) {
-    final color = Theme.of(context).colorScheme.onSurface;
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Icon(AppIcons.repeat, size: 10, color: color),
-        Icon(AppIconsFilled.skipPrevious, size: 14, color: color),
-        Icon(AppIconsFilled.pause, size: 17, color: color),
-        Icon(AppIconsFilled.skipNext, size: 14, color: color),
-        Icon(AppIcons.queue, size: 10, color: color),
-      ],
-    );
-  }
-
-  Widget _posterPreview(BuildContext context, Color accent) {
-    final scheme = Theme.of(context).colorScheme;
-    return Column(
-      children: [
-        Expanded(
-          flex: 5,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              Image.asset(
-                _coverAsset,
-                fit: BoxFit.cover,
-                errorBuilder: (context, error, stackTrace) => DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: [
-                        accent.withValues(alpha: 0.92),
-                        accent.withValues(alpha: 0.5),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              // In fill mode let the cover meet the 流光 directly; otherwise fade
-              // into the card's surface.
-              if (!fill)
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                        Colors.transparent,
-                        scheme.surface.withValues(alpha: 0.55),
-                        scheme.surface,
-                      ],
-                      stops: const [0.5, 0.85, 1],
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
-        Expanded(
-          flex: 6,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(9, 4, 9, 9),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _titleText(context, _sampleTitle, size: 11),
-                const SizedBox(height: 2),
-                _titleText(context, _sampleArtist, size: 7, secondary: true),
-                const SizedBox(height: 8),
-                _lyricLine(context, '有一束光 那瞬间', size: 7),
-                const SizedBox(height: 5),
-                _lyricLine(context, '是什么痛得刺眼', active: true, size: 9),
-                const SizedBox(height: 5),
-                _lyricLine(context, '你的视线 是谅解', size: 7),
-                const Spacer(),
-                Row(
-                  children: [
-                    Icon(
-                      AppIcons.heart,
-                      size: 13,
-                      color: scheme.onSurface.withValues(alpha: 0.72),
-                    ),
-                    const Spacer(),
-                    Icon(
-                      AppIcons.menu,
-                      size: 13,
-                      color: scheme.onSurface.withValues(alpha: 0.72),
-                    ),
+                    scheme.surface,
                   ],
                 ),
-                const SizedBox(height: 4),
-                _progress(context, times: true, accentTrack: false),
-                const SizedBox(height: 8),
-                _posterControls(context),
-              ],
-            ),
-          ),
         ),
-      ],
-    );
-  }
-
-  Widget _cover(Color color, {required double size, required double radius}) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(radius),
-      child: Image.asset(
-        _coverAsset,
-        width: size,
-        height: size,
-        fit: BoxFit.cover,
-        errorBuilder: (context, error, stackTrace) => Container(
-          width: size,
-          height: size,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [
-                color.withValues(alpha: 0.92),
-                color.withValues(alpha: 0.48),
-              ],
-            ),
-          ),
-          child: Icon(
-            AppIcons.musicNote,
-            size: size * 0.4,
-            color: Colors.white.withValues(alpha: 0.9),
-          ),
-        ),
+        child: content,
       ),
     );
   }
 
-  Widget _titleText(
-    BuildContext context,
-    String text, {
-    required double size,
-    bool centered = false,
-    bool secondary = false,
-  }) {
-    final scheme = Theme.of(context).colorScheme;
-    return Text(
-      text,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      textAlign: centered ? TextAlign.center : TextAlign.left,
-      style: TextStyle(
-        fontSize: size,
-        height: 1.1,
-        fontWeight: secondary ? FontWeight.w500 : FontWeight.w700,
-        color: secondary
-            ? scheme.onSurfaceVariant.withValues(alpha: 0.72)
-            : scheme.onSurface,
-      ),
-    );
-  }
-
-  Widget _lyricLine(
-    BuildContext context,
-    String text, {
-    bool active = false,
-    required double size,
-  }) {
-    final scheme = Theme.of(context).colorScheme;
-    return Text(
-      text,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: TextStyle(
-        fontSize: size,
-        height: 1.1,
-        fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-        color: active
-            ? scheme.onSurface
-            : scheme.onSurfaceVariant.withValues(alpha: 0.55),
-      ),
-    );
-  }
-
-  Widget _progress(
-    BuildContext context, {
-    bool thick = false,
-    bool times = false,
-    bool accentTrack = true,
-  }) {
-    final scheme = Theme.of(context).colorScheme;
-    final height = thick ? 3.0 : 2.5;
-    final fillColor = accentTrack
-        ? scheme.onSurface.withValues(alpha: 0.72)
-        : scheme.onSurface.withValues(alpha: 0.6);
-    final bar = Stack(
-      alignment: Alignment.centerLeft,
+  Widget _screen(BuildContext context) {
+    final immersive = preset == PlayerStylePreset.immersive;
+    final title = song?.title ?? '逆光';
+    final artist = song?.artist ?? '孙燕姿';
+    final cover = song == null
+        ? Image.asset(sampleCoverAsset, fit: BoxFit.cover)
+        : ArtworkWidget(
+            song: song!,
+            size: PlayerArt.previewWidth,
+            borderRadius: 0,
+            placeholder: const Icon(AppIcons.musicNote),
+          );
+    final words = Column(
+      mainAxisSize: MainAxisSize.min,
       children: [
-        Container(
-          height: height,
-          decoration: BoxDecoration(
-            color: scheme.onSurface.withValues(alpha: 0.16),
-            borderRadius: BorderRadius.circular(999),
-          ),
-        ),
-        FractionallySizedBox(
-          widthFactor: 0.4,
-          child: Container(
-            height: height,
-            decoration: BoxDecoration(
-              color: fillColor,
-              borderRadius: BorderRadius.circular(999),
+        for (final line in _lines)
+          Padding(
+            padding: AppSpacing.vSm,
+            child: Text(
+              line,
+              style: line == _lines[1]
+                  ? AppTypography.title
+                  : AppTypography.body,
             ),
           ),
-        ),
-        const FractionallySizedBox(
-          widthFactor: 0.4,
-          alignment: Alignment.centerLeft,
-          child: Align(
-            alignment: Alignment.centerRight,
-            child: _ProgressThumb(),
-          ),
-        ),
       ],
     );
-    if (!times) return bar;
+    if (lyricsOnly) return Center(child: words);
+    final controls = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Padding(
+          padding: AppSpacing.page,
+          child: LinearProgressIndicator(value: .33),
+        ),
+        if (song == null)
+          const Padding(
+            padding: AppSpacing.page,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [Text('1:28'), Text('4:29')],
+            ),
+          ),
+        AppSpacing.gapXl,
+        const Row(
+          mainAxisAlignment: MainAxisAlignment.spaceAround,
+          children: [
+            Icon(AppIcons.repeat),
+            Icon(AppIconsFilled.skipPrevious),
+            Icon(AppIconsFilled.pause),
+            Icon(AppIconsFilled.skipNext),
+            Icon(AppIcons.queue),
+          ],
+        ),
+        if (immersive && song == null) const Text('12/80'),
+        AppSpacing.gapXl,
+      ],
+    );
     return Column(
       children: [
-        bar,
-        const SizedBox(height: 4),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [_timeText(context, '1:28'), _timeText(context, '4:29')],
+        const Padding(
+          padding: AppSpacing.card,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Icon(AppIcons.chevronDown),
+              SpectrumTrace(),
+              Icon(AppIcons.moreHorizontal),
+            ],
+          ),
+        ),
+        Expanded(
+          child: immersive
+              ? Column(
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTypography.title,
+                    ),
+                    Text(artist, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    Expanded(
+                      child: Center(
+                        child: AspectRatio(
+                          aspectRatio: 1,
+                          child: song == null
+                              ? const ParticleCover.asset(
+                                  assetName: sampleCoverAsset,
+                                  side: PlayerArt.previewWidth,
+                                  playbackProgress: .68,
+                                  isPlaying: false,
+                                )
+                              : ParticleCover(
+                                  song: song,
+                                  side: PlayerArt.previewWidth,
+                                  playbackProgress: .68,
+                                  isPlaying: false,
+                                ),
+                        ),
+                      ),
+                    ),
+                    if (song == null) words,
+                    controls,
+                  ],
+                )
+              : PlayerComposition(
+                  style: preset,
+                  title: title,
+                  artist: artist,
+                  favorite: const Icon(AppIcons.heart),
+                  stage: preset == PlayerStylePreset.poster
+                      ? cover
+                      : ThemeStage(
+                          style: preset,
+                          cover: cover,
+                          lines: song == null ? _lines : const [],
+                          active: song == null ? 1 : 0,
+                        ),
+                  lyrics: song != null || preset == PlayerStylePreset.pendolo
+                      ? null
+                      : words,
+                  controls: controls,
+                ),
         ),
       ],
-    );
-  }
-
-  Widget _timeText(BuildContext context, String text) {
-    return Text(
-      text,
-      style: TextStyle(
-        fontSize: 6.5,
-        color: Theme.of(
-          context,
-        ).colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
-      ),
-    );
-  }
-
-  Widget _controls(BuildContext context, Color accent) {
-    final scheme = Theme.of(context).colorScheme;
-    final sideColor = scheme.onSurface.withValues(alpha: 0.82);
-    const mainSize = 24.0;
-    const sideSize = 16.0;
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-      children: [
-        Icon(AppIconsFilled.skipPrevious, size: sideSize, color: sideColor),
-        Icon(AppIconsFilled.play, size: mainSize, color: sideColor),
-        Icon(AppIconsFilled.skipNext, size: sideSize, color: sideColor),
-      ],
-    );
-  }
-
-  Widget _posterControls(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final color = scheme.onSurface;
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Icon(AppIcons.repeat, size: 12, color: color),
-        Icon(AppIconsFilled.skipPrevious, size: 16, color: color),
-        Icon(AppIconsFilled.play, size: 18, color: color),
-        Icon(AppIconsFilled.skipNext, size: 16, color: color),
-        Icon(AppIcons.moreVertical, size: 12, color: color),
-      ],
-    );
-  }
-
-  Widget _bottomActions(BuildContext context) {
-    final color = Theme.of(
-      context,
-    ).colorScheme.onSurfaceVariant.withValues(alpha: 0.6);
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Icon(AppIcons.repeat, size: 11, color: color),
-        Icon(AppIcons.alarm, size: 11, color: color),
-        Icon(AppIcons.list, size: 11, color: color),
-        Icon(AppIcons.moreHorizontal, size: 11, color: color),
-      ],
-    );
-  }
-}
-
-class _ProgressThumb extends StatelessWidget {
-  const _ProgressThumb();
-
-  @override
-  Widget build(BuildContext context) {
-    return Transform.translate(
-      offset: const Offset(2, 0),
-      child: Container(
-        width: 5,
-        height: 5,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: Theme.of(context).colorScheme.onSurface,
-        ),
-      ),
     );
   }
 }
