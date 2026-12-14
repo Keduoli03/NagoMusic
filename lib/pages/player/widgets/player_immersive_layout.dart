@@ -35,7 +35,7 @@ class PlayerImmersiveLayout extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Watch.builder(
+    return SignalBuilder(
       builder: (context) {
         final song = player.currentSongSignal.value;
         // 不自己画背景：沿用默认样式那套封面取色流光（PlayerBackground 在
@@ -138,7 +138,7 @@ class _CoverStage extends StatelessWidget {
         return SizedBox(
           width: side,
           height: side,
-          child: Watch.builder(
+          child: SignalBuilder(
             builder: (context) {
               final positionMs = player.positionSignal.value.inMilliseconds;
               final reportedDurationMs =
@@ -188,7 +188,7 @@ class _ImmersiveLyrics extends StatelessWidget {
     return ConstrainedBox(
       constraints: const BoxConstraints(minHeight: _height),
       child: ClipRect(
-        child: Watch.builder(
+        child: SignalBuilder(
           builder: (context) {
             final lyrics = LyricsService.instance;
             final snap = lyrics.snapshotSignal.value;
@@ -290,7 +290,7 @@ class PlayerTransportRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = Theme.of(context).colorScheme.onSurface;
-    return Watch.builder(
+    return SignalBuilder(
       builder: (context) {
         final playing = player.isPlayingSignal.value;
         return Row(
@@ -348,7 +348,7 @@ class _QueueIndicator extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Watch.builder(
+    return SignalBuilder(
       builder: (context) {
         final total = player.queueSignal.value.length;
         if (total == 0) return const SizedBox.shrink();

@@ -216,7 +216,7 @@ class _PlayerPageState extends State<PlayerPage>
                   builder: (context, outerStylePreset, child) {
                     final content =
                         outerStylePreset == PlayerStylePreset.pendolo
-                        ? Watch.builder(
+                        ? SignalBuilder(
                             builder: (context) => DialTint(
                               song: _player.currentSongSignal.value,
                               child: child!,
@@ -382,7 +382,7 @@ class _PlayerView extends StatelessWidget {
           final wide = box.maxWidth > box.maxHeight && box.maxWidth >= 720;
           final body = stylePreset == PlayerStylePreset.immersive
               ? PlayerImmersiveLayout(player: player, wide: wide)
-              : Watch.builder(
+              : SignalBuilder(
                   builder: (context) {
                     final song = player.currentSongSignal.value;
                     return PlayerComposition(
@@ -478,7 +478,7 @@ class _LiveStage extends StatelessWidget {
     if (motion == null) return ThemeStage(style: style, cover: cover);
     return ValueListenableBuilder<bool>(
       valueListenable: motion,
-      builder: (context, enabled, _) => Watch.builder(
+      builder: (context, enabled, _) => SignalBuilder(
         builder: (context) {
           final dial = style == PlayerStylePreset.pendolo;
           final lyrics = LyricsService.instance;
@@ -523,7 +523,7 @@ class _PosterArtwork extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Watch.builder(
+    return SignalBuilder(
       builder: (context) {
         final song = songSignal.value;
         return SizedBox(

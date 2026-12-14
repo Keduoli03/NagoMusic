@@ -1,6 +1,5 @@
 import 'dart:io';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:media_cache/media_cache.dart';
 import 'package:path/path.dart' as p;
@@ -9,6 +8,7 @@ import 'package:permission_handler/permission_handler.dart';
 import '../state/settings_state.dart';
 import '../state/song_state.dart';
 import '../utils/song_request_headers.dart';
+import '../utils/local_directory_picker.dart';
 import 'log/log.dart';
 
 class SongDownloadResult {
@@ -122,7 +122,7 @@ class SongDownloadService {
     SongEntity song, {
     bool overwrite = false,
   }) async {
-    final directoryPath = await FilePicker.getDirectoryPath();
+    final directoryPath = await pickLocalDirectoryPath();
     if (directoryPath == null || directoryPath.trim().isEmpty) {
       return const SongDownloadResult(success: false, message: '已取消选择目录');
     }

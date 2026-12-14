@@ -12,9 +12,10 @@ import '../../app/router/app_page_route.dart';
 import '../../app/utils/deferred_page_init_mixin.dart';
 import '../../components/common/blocked_management_sheet.dart';
 import '../../components/index.dart';
+import '../../app/utils/owned_signals_mixin.dart';
 import 'library_detail_pages.dart';
 
-class AlbumsPage extends StatefulWidget {
+class AlbumsPage extends SignalStatefulWidget {
   const AlbumsPage({super.key});
 
   @override
@@ -22,7 +23,7 @@ class AlbumsPage extends StatefulWidget {
 }
 
 class _AlbumsPageState extends State<AlbumsPage>
-    with SignalsMixin, DeferredPageInitMixin {
+    with OwnedSignalsMixin, DeferredPageInitMixin {
   static const String _prefsSortMode = albumsPrefsSortMode;
   static const String _prefsSortAscending = albumsPrefsSortAscending;
   static const String _prefsGridColumns = 'albums_grid_columns_v1';
@@ -178,7 +179,7 @@ class _AlbumsPageState extends State<AlbumsPage>
             _groups.value = groups;
             _savePrefs();
           },
-          extra: Watch.builder(
+          extra: SignalBuilder(
             builder: (context) {
               return Column(
                 mainAxisSize: MainAxisSize.min,
@@ -525,7 +526,7 @@ class _AlbumsPageState extends State<AlbumsPage>
         elevation: 0,
         actions: [SortActionButton(onTap: _showSortSheet)],
       ),
-      body: Watch.builder(
+      body: SignalBuilder(
         builder: (context) {
           final headerCount =
               (_showBlockedEntry.value && _blockedAlbums.value.isNotEmpty)

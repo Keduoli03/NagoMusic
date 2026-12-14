@@ -94,7 +94,7 @@ class PlayerStyleCard extends StatelessWidget {
                     ),
                   ],
                 ),
-                child: Watch.builder(
+                child: SignalBuilder(
                   builder: (context) => PlayerStylePreview(
                     preset: preset,
                     selected: selected,

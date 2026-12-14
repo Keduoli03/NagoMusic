@@ -168,7 +168,7 @@ class _PlayerBackgroundState extends State<PlayerBackground> {
   @override
   Widget build(BuildContext context) {
     final baseTheme = Theme.of(context);
-    return Watch.builder(
+    return SignalBuilder(
       builder: (context) {
         final song = widget.songSignal.value;
         final coverPath = song?.localCoverPath;

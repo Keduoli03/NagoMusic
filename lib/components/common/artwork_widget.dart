@@ -5,9 +5,10 @@ import 'package:flutter/material.dart';
 import 'package:signals_flutter/signals_flutter.dart';
 
 import '../../app/services/artwork_service.dart';
+import '../../app/utils/owned_signals_mixin.dart';
 import '../../app/state/song_state.dart';
 
-class ArtworkWidget extends StatefulWidget {
+class ArtworkWidget extends SignalStatefulWidget {
   final SongEntity song;
   final double size;
   final double borderRadius;
@@ -29,7 +30,7 @@ class ArtworkWidget extends StatefulWidget {
   State<ArtworkWidget> createState() => _ArtworkWidgetState();
 }
 
-class _ArtworkWidgetState extends State<ArtworkWidget> with SignalsMixin {
+class _ArtworkWidgetState extends State<ArtworkWidget> with OwnedSignalsMixin {
   final ArtworkService _artworkService = ArtworkService.instance;
 
   late final _bytes = createSignal<Uint8List?>(null);
@@ -143,7 +144,7 @@ class _ArtworkWidgetState extends State<ArtworkWidget> with SignalsMixin {
           ),
         );
 
-    return Watch.builder(
+    return SignalBuilder(
       builder: (context) {
         Widget child;
         final bytes = _bytes.value;

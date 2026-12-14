@@ -5,9 +5,10 @@ import 'package:signals_flutter/signals_flutter.dart' hide computed;
 import '../../app/services/playlists_service.dart';
 import '../../components/index.dart';
 import 'playlist_name_dialog.dart';
+import '../../app/utils/owned_signals_mixin.dart';
 import 'playlists_actions_controller.dart';
 
-class PlaylistPickerSheet extends StatefulWidget {
+class PlaylistPickerSheet extends SignalStatefulWidget {
   final List<String> songIds;
 
   const PlaylistPickerSheet({super.key, required this.songIds});
@@ -17,7 +18,7 @@ class PlaylistPickerSheet extends StatefulWidget {
 }
 
 class _PlaylistPickerSheetState extends State<PlaylistPickerSheet>
-    with SignalsMixin {
+    with OwnedSignalsMixin {
   final PlaylistsService _service = PlaylistsService.instance;
   final PlaylistsActionsController _actionsController =
       PlaylistsActionsController();
@@ -72,7 +73,7 @@ class _PlaylistPickerSheetState extends State<PlaylistPickerSheet>
       title: '选择歌单',
       expand: true,
       padding: const EdgeInsets.fromLTRB(8, 8, 8, 16),
-      child: Watch.builder(
+      child: SignalBuilder(
         builder: (context) => _loading.value
             ? const Center(child: CircularProgressIndicator())
             : ListView(

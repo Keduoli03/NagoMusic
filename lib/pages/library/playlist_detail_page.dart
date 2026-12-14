@@ -13,9 +13,10 @@ import '../../app/utils/natural_sort.dart';
 import '../../components/index.dart';
 import '../songs/show_song_detail_sheet.dart';
 import 'playlist_detail_controller.dart';
+import '../../app/utils/owned_signals_mixin.dart';
 import 'playlist_picker_sheet.dart';
 
-class PlaylistDetailPage extends StatefulWidget {
+class PlaylistDetailPage extends SignalStatefulWidget {
   final String playlistId;
 
   const PlaylistDetailPage({super.key, required this.playlistId});
@@ -25,7 +26,7 @@ class PlaylistDetailPage extends StatefulWidget {
 }
 
 class _PlaylistDetailPageState extends State<PlaylistDetailPage>
-    with SignalsMixin, MultiSelectMixin<PlaylistDetailPage> {
+    with OwnedSignalsMixin, MultiSelectMixin<PlaylistDetailPage> {
   final PlaylistDetailController _controller = PlaylistDetailController();
   final StatsService _statsService = StatsService.instance;
 
@@ -259,7 +260,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage>
           const SizedBox(width: 8),
         ],
       ),
-      body: Watch.builder(
+      body: SignalBuilder(
         builder: (context) {
           final playlist = _playlist.value;
           final canReorder = multiSelect.value && _sortKey.value == 'default';

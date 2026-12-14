@@ -1,4 +1,3 @@
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:nagomusic/app/theme/app_icons.dart';
 import 'package:path/path.dart' as p;
@@ -6,6 +5,7 @@ import 'package:photo_manager/photo_manager.dart';
 
 import '../../app/services/local_music_service.dart';
 import '../../components/index.dart';
+import '../../app/utils/local_directory_picker.dart';
 import '../../app/services/scan_types.dart';
 
 class LocalSourceSettingsPage extends StatefulWidget {
@@ -127,7 +127,7 @@ class _LocalSourceSettingsPageState extends State<LocalSourceSettingsPage> {
   }
 
   Future<void> _addCustomFolder() async {
-    final path = await FilePicker.getDirectoryPath();
+    final path = await pickLocalDirectoryPath();
     if (path == null || path.isEmpty) return;
     final current = _settings.includePaths.toList();
     if (current.contains(path)) {

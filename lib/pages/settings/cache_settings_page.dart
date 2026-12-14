@@ -1,5 +1,4 @@
 import '../../app/theme/app_icon_size.dart';
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:signals_flutter/signals_flutter.dart' hide computed;
 
@@ -11,6 +10,8 @@ import '../../app/services/storage/storage_usage_service.dart';
 import '../../app/state/settings_state.dart';
 import '../../app/theme/tokens.dart';
 import '../../app/utils/format_utils.dart';
+import '../../app/utils/owned_signals_mixin.dart';
+import '../../app/utils/local_directory_picker.dart';
 import '../../components/index.dart';
 
 /// 设置 → 存储与缓存：看清楚 App 占了多少、按类清理。
@@ -20,7 +21,7 @@ import '../../components/index.dart';
 ///
 /// 顶部「本 App / 其他 App / 剩余可用」构成条依赖 [DeviceStorageService] 的原生
 /// 桥，拿不到设备容量（桌面端/模拟器/iOS 未接桥）时退回「按类别构成」。
-class CacheSettingsPage extends StatefulWidget {
+class CacheSettingsPage extends SignalStatefulWidget {
   const CacheSettingsPage({super.key, this.debugUsage, this.debugDevice});
 
   /// 测试注入：给定后跳过真实统计（测试环境没有 path_provider 平台实现，
@@ -36,7 +37,7 @@ class CacheSettingsPage extends StatefulWidget {
 }
 
 class _CacheSettingsPageState extends State<CacheSettingsPage>
-    with SignalsMixin {
+    with OwnedSignalsMixin {
   static const String _logTag = 'CacheSettingsPage';
 
   late final List<StorageSection> _sections = appStorageSections();
@@ -107,7 +108,7 @@ class _CacheSettingsPageState extends State<CacheSettingsPage>
   }
 
   Future<void> _pickDownloadDirectory() async {
-    final path = await FilePicker.getDirectoryPath();
+    final path = await pickLocalDirectoryPath();
     if (path == null || path.trim().isEmpty) return;
     await SongDownloadSettings.setCustomDirectoryPath(path);
     await SongDownloadSettings.setUseCustomDirectory(true);
@@ -138,7 +139,7 @@ class _CacheSettingsPageState extends State<CacheSettingsPage>
         backgroundColor: Colors.transparent,
         elevation: 0,
       ),
-      body: Watch.builder(
+      body: SignalBuilder(
         builder: (context) => ListView(
           padding: EdgeInsets.fromLTRB(
             AppSpacing.lg,

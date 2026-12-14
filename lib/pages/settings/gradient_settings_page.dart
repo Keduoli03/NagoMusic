@@ -5,9 +5,10 @@ import '../../app/services/player_service.dart';
 import '../../app/state/settings_state.dart';
 import '../../components/index.dart';
 import '../../components/player/player_style_preview.dart';
+import '../../app/utils/owned_signals_mixin.dart';
 import '../player/widgets/player_background.dart';
 
-class GradientSettingsPage extends StatefulWidget {
+class GradientSettingsPage extends SignalStatefulWidget {
   const GradientSettingsPage({super.key});
 
   @override
@@ -15,7 +16,7 @@ class GradientSettingsPage extends StatefulWidget {
 }
 
 class _GradientSettingsPageState extends State<GradientSettingsPage>
-    with SignalsMixin {
+    with OwnedSignalsMixin {
   late final _saturation = createSignal(1.0);
   late final _hueShift = createSignal(0.0);
   late final _loading = createSignal(true);
@@ -51,7 +52,7 @@ class _GradientSettingsPageState extends State<GradientSettingsPage>
 
   @override
   Widget build(BuildContext context) {
-    return Watch.builder(
+    return SignalBuilder(
       builder: (context) {
         if (_loading.value) {
           return const Scaffold(

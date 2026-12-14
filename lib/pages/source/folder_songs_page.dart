@@ -18,9 +18,10 @@ import '../../app/utils/multi_select_mixin.dart';
 import '../../app/utils/natural_sort.dart';
 import '../../components/index.dart';
 import '../library/playlist_picker_sheet.dart';
+import '../../app/utils/owned_signals_mixin.dart';
 import '../songs/song_detail_sheet.dart';
 
-class FolderSongsPage extends StatefulWidget {
+class FolderSongsPage extends SignalStatefulWidget {
   final String title;
   final String sourceId;
   final String folderPath;
@@ -43,7 +44,7 @@ class FolderSongsPage extends StatefulWidget {
 }
 
 class _FolderSongsPageState extends State<FolderSongsPage>
-    with SignalsMixin, MultiSelectMixin<FolderSongsPage> {
+    with OwnedSignalsMixin, MultiSelectMixin<FolderSongsPage> {
   static const String _logTag = 'FolderSongsPage';
   Set<String> _addedIds = const {};
 
@@ -426,7 +427,7 @@ class _FolderSongsPageState extends State<FolderSongsPage>
             ),
         ],
       ),
-      body: Watch.builder(
+      body: SignalBuilder(
         builder: (context) {
           if (_isLoading.value) {
             return const Center(child: CircularProgressIndicator());

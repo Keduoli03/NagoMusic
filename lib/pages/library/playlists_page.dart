@@ -9,9 +9,10 @@ import '../../components/index.dart';
 import 'playlist_detail_page.dart';
 import 'playlist_name_dialog.dart';
 import 'playlists_actions_controller.dart';
+import '../../app/utils/owned_signals_mixin.dart';
 import 'playlists_sort_controller.dart';
 
-class PlaylistsPage extends StatefulWidget {
+class PlaylistsPage extends SignalStatefulWidget {
   const PlaylistsPage({super.key});
 
   @override
@@ -19,7 +20,7 @@ class PlaylistsPage extends StatefulWidget {
 }
 
 class _PlaylistsPageState extends State<PlaylistsPage>
-    with SignalsMixin, DeferredPageInitMixin {
+    with OwnedSignalsMixin, DeferredPageInitMixin {
   final PlaylistsActionsController _actionsController =
       PlaylistsActionsController();
   final PlaylistsSortController _sortController = PlaylistsSortController();
@@ -254,7 +255,7 @@ class _PlaylistsPageState extends State<PlaylistsPage>
       // 只是选中项归 0 —— 它自己已经不占底栏的格子了。
       bottomNavIndex: 0,
       onBottomNavTap: (index) => navigateToPrimaryDestination(context, index),
-      body: Watch.builder(
+      body: SignalBuilder(
         builder: (context) => RefreshIndicator(
           onRefresh: _load,
           child: _loading.value

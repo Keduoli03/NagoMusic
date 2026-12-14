@@ -2,9 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:signals_flutter/signals_flutter.dart';
 
+import 'package:nagomusic/app/utils/owned_signals_mixin.dart';
 import 'package:nagomusic/app/utils/multi_select_mixin.dart';
 
-class _Host extends StatefulWidget {
+class _Host extends SignalStatefulWidget {
   final bool clearOnEnter;
 
   const _Host({this.clearOnEnter = true});
@@ -14,7 +15,7 @@ class _Host extends StatefulWidget {
 }
 
 class _HostState extends State<_Host>
-    with SignalsMixin, MultiSelectMixin<_Host> {
+    with OwnedSignalsMixin, MultiSelectMixin<_Host> {
   @override
   bool get clearSelectionOnEnter => widget.clearOnEnter;
 

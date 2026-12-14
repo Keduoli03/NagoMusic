@@ -16,6 +16,7 @@ import '../log/log.dart';
 import '../navidrome/navidrome_source_repository.dart';
 import '../playlists_service.dart';
 import '../stats_service.dart';
+import '../../utils/local_directory_picker.dart';
 import '../webdav/webdav_source_repository.dart';
 
 /// Which sections of data a backup includes. Persisted so the user configures
@@ -331,7 +332,7 @@ class BackupService {
   /// there. Returns the written file path, or null if the picker was cancelled.
   /// Falls back to the app documents directory only when [directory] is given.
   Future<String?> exportToPickedDirectory(BackupSections sections) async {
-    final directoryPath = await FilePicker.getDirectoryPath();
+    final directoryPath = await pickLocalDirectoryPath();
     if (directoryPath == null || directoryPath.trim().isEmpty) return null;
     return exportToFile(sections, directory: directoryPath);
   }

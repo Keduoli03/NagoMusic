@@ -12,6 +12,7 @@ import '../../app/services/log/log.dart';
 import '../../app/state/song_state.dart';
 import '../../app/utils/natural_sort.dart';
 import '../../components/index.dart';
+import '../../app/utils/owned_signals_mixin.dart';
 import '../source/folder_songs_page.dart';
 
 /// A folder group: all audio sharing the same parent directory within one
@@ -34,7 +35,7 @@ class _FolderGroup {
   });
 }
 
-class FoldersPage extends StatefulWidget {
+class FoldersPage extends SignalStatefulWidget {
   final SongDao? songDao;
   final WebDavMusicService? webDavMusicService;
 
@@ -44,7 +45,7 @@ class FoldersPage extends StatefulWidget {
   State<FoldersPage> createState() => _FoldersPageState();
 }
 
-class _FoldersPageState extends State<FoldersPage> with SignalsMixin {
+class _FoldersPageState extends State<FoldersPage> with OwnedSignalsMixin {
   late final SongDao _songDao = widget.songDao ?? SongDao();
 
   late final _folders = createSignal<List<_FolderGroup>>([]);
@@ -153,7 +154,7 @@ class _FoldersPageState extends State<FoldersPage> with SignalsMixin {
       ),
       bottomNavIndex: 0,
       onBottomNavTap: (index) => navigateToPrimaryDestination(context, index),
-      body: Watch.builder(
+      body: SignalBuilder(
         builder: (context) {
           if (_loading.value) {
             return const Center(child: CircularProgressIndicator());

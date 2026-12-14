@@ -28,9 +28,10 @@ import 'songs_actions_controller.dart';
 import 'songs_artwork_coordinator.dart';
 import 'songs_visible_controller.dart';
 import '../../app/utils/format_utils.dart';
+import '../../app/utils/owned_signals_mixin.dart';
 import 'show_song_detail_sheet.dart';
 
-class SongsPage extends StatefulWidget {
+class SongsPage extends SignalStatefulWidget {
   const SongsPage({super.key});
 
   @override
@@ -45,7 +46,7 @@ class _SourceFilterItem {
 }
 
 class _SongsPageState extends State<SongsPage>
-    with SignalsMixin, DeferredPageInitMixin, MultiSelectMixin<SongsPage> {
+    with OwnedSignalsMixin, DeferredPageInitMixin, MultiSelectMixin<SongsPage> {
   static const String _prefsSourceFilter = 'songs_source_filter';
   static const String _prefsSortKey = 'songs_sort_key';
   static const String _prefsSortAsc = 'songs_sort_asc';
@@ -1015,7 +1016,7 @@ class _SongsPageState extends State<SongsPage>
 
   @override
   Widget build(BuildContext context) {
-    return Watch.builder(
+    return SignalBuilder(
       builder: (context) {
         final isTabletLandscape =
             MediaQuery.sizeOf(context).width >= 900 &&
@@ -1309,7 +1310,7 @@ class _SongsPageState extends State<SongsPage>
   }
 }
 
-class _SongArtwork extends StatefulWidget {
+class _SongArtwork extends SignalStatefulWidget {
   final SongEntity song;
   final double size;
   final String? coverPath;
@@ -1326,7 +1327,7 @@ class _SongArtwork extends StatefulWidget {
   State<_SongArtwork> createState() => _SongArtworkState();
 }
 
-class _SongArtworkState extends State<_SongArtwork> with SignalsMixin {
+class _SongArtworkState extends State<_SongArtwork> with OwnedSignalsMixin {
   late final _bytes = createSignal<Uint8List?>(null);
 
   @override
@@ -1361,7 +1362,7 @@ class _SongArtworkState extends State<_SongArtwork> with SignalsMixin {
 
   @override
   Widget build(BuildContext context) {
-    return Watch.builder(
+    return SignalBuilder(
       builder: (context) {
         final coverPath = widget.coverPath;
         if (coverPath != null && coverPath.isNotEmpty) {

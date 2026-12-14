@@ -27,6 +27,7 @@ import 'navidrome/navidrome_edit_page.dart';
 import 'source_add_page.dart';
 import 'webdav/webdav_edit_page.dart';
 import '../../app/services/scan_types.dart';
+import '../../app/utils/owned_signals_mixin.dart';
 import '../../app/services/source_visibility_repository.dart';
 
 enum SourceType { local, webdav, navidrome, cloudDrive }
@@ -61,14 +62,14 @@ class _ScanProgress {
   });
 }
 
-class SourcePage extends StatefulWidget {
+class SourcePage extends SignalStatefulWidget {
   const SourcePage({super.key});
 
   @override
   State<SourcePage> createState() => _SourcePageState();
 }
 
-class _SourcePageState extends State<SourcePage> with SignalsMixin {
+class _SourcePageState extends State<SourcePage> with OwnedSignalsMixin {
   static const String _logTag = 'SourcePage';
 
   final LocalMusicService _localService = LocalMusicService();
@@ -818,7 +819,7 @@ class _SourcePageState extends State<SourcePage> with SignalsMixin {
         backgroundColor: Colors.transparent,
         elevation: 0,
       ),
-      body: Watch.builder(
+      body: SignalBuilder(
         builder: (context) {
           final localSources = _localSources.value;
           final webDavSources = _webDavSourceItems.value;

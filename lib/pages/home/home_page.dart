@@ -30,16 +30,17 @@ import 'recent_playback_page.dart';
 import 'widgets/discovery_card.dart';
 import 'widgets/home_quick_library.dart';
 import 'widgets/home_recent_section.dart';
+import '../../app/utils/owned_signals_mixin.dart';
 import 'widgets/home_recommendation_section.dart';
 
-class HomePage extends StatefulWidget {
+class HomePage extends SignalStatefulWidget {
   const HomePage({super.key});
 
   @override
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> with SignalsMixin {
+class _HomePageState extends State<HomePage> with OwnedSignalsMixin {
   static const String _logTag = 'HomePage';
 
   final PlayerService _player = PlayerService.instance;
@@ -336,7 +337,7 @@ class _HomePageState extends State<HomePage> with SignalsMixin {
                 );
                 return SizedBox(
                   height: rowHeight,
-                  child: Watch.builder(
+                  child: SignalBuilder(
                     builder: (context) {
                       final covers = _discoveryCovers.value;
                       final specs = <DiscoverySpec>[
@@ -373,7 +374,7 @@ class _HomePageState extends State<HomePage> with SignalsMixin {
                           for (var i = 0; i < specs.length; i++) ...[
                             if (i > 0) AppSpacing.wGapSm,
                             Expanded(
-                              child: Watch.builder(
+                              child: SignalBuilder(
                                 builder: (context) => DiscoveryCard(
                                   eyebrow: specs[i].eyebrow,
                                   title: specs[i].title,
@@ -402,7 +403,7 @@ class _HomePageState extends State<HomePage> with SignalsMixin {
               },
             ),
             AppSpacing.gapXl,
-            Watch.builder(
+            SignalBuilder(
               builder: (context) => HomeQuickLibrary(
                 favoriteCount: _favoriteCount.value,
                 playlistCount: _playlistCount.value,
@@ -416,7 +417,7 @@ class _HomePageState extends State<HomePage> with SignalsMixin {
                 onArtists: () => _openPage(const ArtistsPage()),
               ),
             ),
-            Watch.builder(
+            SignalBuilder(
               builder: (context) {
                 final recentSongs = _recentSongs.value;
                 if (recentSongs.isEmpty) return const SizedBox.shrink();
@@ -438,7 +439,7 @@ class _HomePageState extends State<HomePage> with SignalsMixin {
               },
             ),
             AppSpacing.gapXl,
-            Watch.builder(
+            SignalBuilder(
               builder: (context) {
                 final recommendedSongs = _recommendations.value.recommended;
                 return HomeRecommendationSection(

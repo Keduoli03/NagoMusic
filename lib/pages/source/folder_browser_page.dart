@@ -8,13 +8,14 @@ import '../../app/services/block_list_service.dart';
 import '../../app/services/db/dao/song_dao.dart';
 import '../../components/index.dart';
 import 'folder_info.dart';
+import '../../app/utils/owned_signals_mixin.dart';
 import 'folder_songs_page.dart';
 
 /// 文件夹列表页：本地音乐和 WebDAV 各音源共用。
 ///
 /// 区别只在参数：本地音乐用固定的 [blockedKey]（`blocked_folders`）和自带的
 /// 设置页，WebDAV 每个音源一个屏蔽列表键，设置动作由调用方传入。
-class FolderBrowserPage extends StatefulWidget {
+class FolderBrowserPage extends SignalStatefulWidget {
   const FolderBrowserPage({
     super.key,
     required this.sourceId,
@@ -36,7 +37,8 @@ class FolderBrowserPage extends StatefulWidget {
   State<FolderBrowserPage> createState() => _FolderBrowserPageState();
 }
 
-class _FolderBrowserPageState extends State<FolderBrowserPage> with SignalsMixin {
+class _FolderBrowserPageState extends State<FolderBrowserPage>
+    with OwnedSignalsMixin {
   final SongDao _songDao = SongDao();
 
   late final _folders = createSignal<List<FolderInfo>>([]);
@@ -85,18 +87,20 @@ class _FolderBrowserPageState extends State<FolderBrowserPage> with SignalsMixin
       folderCounts[dir] = (folderCounts[dir] ?? 0) + 1;
     }
 
-    final list = folderCounts.entries.map((entry) {
-      final path = entry.key;
-      var name = p.basename(path);
-      if (name.isEmpty) name = path;
-      if (name.isEmpty) name = '/';
-      // WebDAV 目录名可能是百分号编码的。
-      try {
-        name = Uri.decodeComponent(name);
-      } catch (_) {}
-      return FolderInfo(id: path, name: name, count: entry.value);
-    }).toList()
-      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    final list =
+        folderCounts.entries.map((entry) {
+          final path = entry.key;
+          var name = p.basename(path);
+          if (name.isEmpty) name = path;
+          if (name.isEmpty) name = '/';
+          // WebDAV 目录名可能是百分号编码的。
+          try {
+            name = Uri.decodeComponent(name);
+          } catch (_) {}
+          return FolderInfo(id: path, name: name, count: entry.value);
+        }).toList()..sort(
+          (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
+        );
 
     if (mounted) {
       _folders.value = list;
@@ -129,7 +133,7 @@ class _FolderBrowserPageState extends State<FolderBrowserPage> with SignalsMixin
             ),
         ],
       ),
-      body: Watch.builder(
+      body: SignalBuilder(
         builder: (context) {
           if (_isLoading.value) {
             return const Center(child: CircularProgressIndicator());
