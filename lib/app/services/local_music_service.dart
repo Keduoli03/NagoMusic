@@ -119,7 +119,9 @@ class _LocalScanCandidate {
 class LocalMusicService {
   static const String _logTag = 'LocalMusicService';
   static const String _prefsKey = 'local_source_settings';
-  final SongDao _songDao = SongDao();
+  final SongDao _songDao;
+
+  LocalMusicService({SongDao? songDao}) : _songDao = songDao ?? SongDao();
   final LyricsRepository _lyricsRepo = LyricsRepository();
   final TagProbeService _tagProbe = TagProbeService.instance;
 
@@ -234,6 +236,7 @@ class LocalMusicService {
 
   Future<ScanResult> scan({
     required LocalSourceSettings settings,
+    String? folderPath,
     required ValueGetter<bool> isCancelled,
     required ValueChanged<ScanProgress> onProgress,
   }) async {
@@ -245,8 +248,9 @@ class LocalMusicService {
     final seenPaths = <String>{};
     final candidates = <_LocalScanCandidate>[];
     final customFiles = await _collectCustomFiles(
-      settings.includePaths,
+      folderPath == null ? settings.includePaths : [folderPath],
       isCancelled,
+      recursive: folderPath == null,
     );
     var total = 0;
     final progressClock = Stopwatch()..start();
@@ -269,7 +273,7 @@ class LocalMusicService {
     List<AssetPathEntity> selectedAlbums = [];
     final includeSet = settings.includeAlbumIds.toSet();
     final needAlbumScan = settings.useSystemLibrary || includeSet.isNotEmpty;
-    if (needAlbumScan) {
+    if (folderPath == null && needAlbumScan) {
       final PermissionState ps = await PhotoManager.requestPermissionExtend(
         requestOption: const PermissionRequestOption(
           androidPermission: AndroidPermission(
@@ -329,6 +333,7 @@ class LocalMusicService {
 
     for (final file in customFiles) {
       if (isCancelled()) break;
+      if (folderPath != null && existingById.containsKey(file.path)) continue;
       if (!seenPaths.add(file.path)) {
         continue;
       }
@@ -572,8 +577,9 @@ class LocalMusicService {
 
   Future<List<File>> _collectCustomFiles(
     List<String> includePaths,
-    ValueGetter<bool> isCancelled,
-  ) async {
+    ValueGetter<bool> isCancelled, {
+    required bool recursive,
+  }) async {
     if (includePaths.isEmpty) return [];
     final files = <File>[];
     final seen = <String>{};
@@ -591,9 +597,9 @@ class LocalMusicService {
     for (final path in includePaths) {
       if (isCancelled()) break;
       final dir = Directory(path);
-      if (!await dir.exists()) continue;
+      if (recursive && !await dir.exists()) continue;
       await for (final entity in dir.list(
-        recursive: true,
+        recursive: recursive,
         followLinks: false,
       )) {
         if (isCancelled()) break;

@@ -7,6 +7,8 @@ import 'package:signals_flutter/signals_flutter.dart';
 import '../../app/router/app_page_route.dart';
 import '../../app/services/db/dao/song_dao.dart';
 import '../../app/services/bili/bili_music_service.dart';
+import '../../app/services/webdav/webdav_music_service.dart';
+import '../../app/services/log/log.dart';
 import '../../app/state/song_state.dart';
 import '../../app/utils/natural_sort.dart';
 import '../../components/index.dart';
@@ -33,14 +35,17 @@ class _FolderGroup {
 }
 
 class FoldersPage extends StatefulWidget {
-  const FoldersPage({super.key});
+  final SongDao? songDao;
+  final WebDavMusicService? webDavMusicService;
+
+  const FoldersPage({super.key, this.songDao, this.webDavMusicService});
 
   @override
   State<FoldersPage> createState() => _FoldersPageState();
 }
 
 class _FoldersPageState extends State<FoldersPage> with SignalsMixin {
-  final SongDao _songDao = SongDao();
+  late final SongDao _songDao = widget.songDao ?? SongDao();
 
   late final _folders = createSignal<List<_FolderGroup>>([]);
   late final _loading = createSignal(true);
@@ -63,8 +68,24 @@ class _FoldersPageState extends State<FoldersPage> with SignalsMixin {
     _load();
   }
 
-  Future<void> _load() async {
-    final songs = await _songDao.fetchAllCached();
+  int _loadVersion = 0;
+
+  Future<void> _load({bool refresh = false}) async {
+    final version = ++_loadVersion;
+    final List<SongEntity> songs;
+    try {
+      songs = refresh
+          ? await _songDao.fetchAll()
+          : await _songDao.fetchAllCached();
+    } catch (e, s) {
+      AppLog.instance.w('FoldersPage', '读取文件夹列表失败', e, s);
+      if (mounted && version == _loadVersion) {
+        _loading.value = false;
+        AppToast.show(context, '读取失败，请下拉重试');
+      }
+      return;
+    }
+    if (!mounted || version != _loadVersion) return;
     final map = <String, List<SongEntity>>{};
     for (final song in songs) {
       final uri = (song.uri ?? '').trim();
@@ -110,6 +131,8 @@ class _FoldersPageState extends State<FoldersPage> with SignalsMixin {
           title: folder.name,
           sourceId: folder.sourceId,
           folderPath: folder.path,
+          songDao: _songDao,
+          webDavMusicService: widget.webDavMusicService,
         ),
       ),
     );
@@ -136,22 +159,34 @@ class _FoldersPageState extends State<FoldersPage> with SignalsMixin {
             return const Center(child: CircularProgressIndicator());
           }
           final folders = _folders.value;
-          if (folders.isEmpty) {
-            return const Center(child: Text('还没有可显示的文件夹'));
-          }
+
           final bottomPadding = AppPageScaffold.scrollableBottomPadding(
             context,
             hasBottomNav: true,
           );
-          return ListView.builder(
-            padding: EdgeInsets.fromLTRB(12, 8, 12, bottomPadding),
-            itemCount: folders.length,
-            itemBuilder: (context, index) {
-              return _FolderTile(
-                folder: folders[index],
-                onTap: () => _openFolder(folders[index]),
-              );
-            },
+          return RefreshIndicator(
+            onRefresh: () => _load(refresh: true),
+            child: folders.isEmpty
+                ? const CustomScrollView(
+                    physics: AlwaysScrollableScrollPhysics(),
+                    slivers: [
+                      SliverFillRemaining(
+                        hasScrollBody: false,
+                        child: Center(child: Text('还没有可显示的文件夹')),
+                      ),
+                    ],
+                  )
+                : ListView.builder(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: EdgeInsets.fromLTRB(12, 8, 12, bottomPadding),
+                    itemCount: folders.length,
+                    itemBuilder: (context, index) {
+                      return _FolderTile(
+                        folder: folders[index],
+                        onTap: () => _openFolder(folders[index]),
+                      );
+                    },
+                  ),
           );
         },
       ),

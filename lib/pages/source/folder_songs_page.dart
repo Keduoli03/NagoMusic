@@ -5,6 +5,7 @@ import 'package:signals_flutter/signals_flutter.dart';
 
 import '../../app/services/bili/bili_music_service.dart';
 import '../../app/services/db/dao/song_dao.dart';
+import '../../app/services/local_music_service.dart';
 import '../../app/services/log/log.dart';
 import '../../app/services/lyrics/lyrics_repository.dart';
 import '../../app/services/player_service.dart';
@@ -12,6 +13,7 @@ import '../../app/services/song_cache_cleanup.dart';
 import '../../app/services/webdav/webdav_music_service.dart';
 import '../../app/services/webdav/webdav_source_repository.dart';
 import '../../app/state/song_state.dart';
+import '../../app/theme/app_icon_size.dart';
 import '../../app/utils/multi_select_mixin.dart';
 import '../../app/utils/natural_sort.dart';
 import '../../components/index.dart';
@@ -43,7 +45,7 @@ class FolderSongsPage extends StatefulWidget {
 class _FolderSongsPageState extends State<FolderSongsPage>
     with SignalsMixin, MultiSelectMixin<FolderSongsPage> {
   static const String _logTag = 'FolderSongsPage';
-  static const double _itemExtent = 64;
+  Set<String> _addedIds = const {};
 
   late final SongDao _songDao = widget.songDao ?? SongDao();
   late final WebDavMusicService _webDavService =
@@ -73,7 +75,7 @@ class _FolderSongsPageState extends State<FolderSongsPage>
   @override
   void initState() {
     super.initState();
-    _loadSongs();
+    _loadInitialSongs();
     _resolveWebDavSource();
 
     // Listen to current song changes to highlight playing track
@@ -103,6 +105,10 @@ class _FolderSongsPageState extends State<FolderSongsPage>
         BiliMusicService.isLibraryFolderPath(trimmedPath)) {
       return;
     }
+    if (widget.sourceId == 'local') {
+      _canRefreshFolder.value = true;
+      return;
+    }
     try {
       final sources = await _webDavRepo.loadSources();
       WebDavSource? matched;
@@ -127,9 +133,33 @@ class _FolderSongsPageState extends State<FolderSongsPage>
 
   Future<void> _refreshFolder() async {
     final source = _webDavSource;
-    if (source == null || _isRefreshing.value) return;
+    if (!_canRefreshFolder.value ||
+        _isRefreshing.value ||
+        multiSelect.value ||
+        _isLoading.value) {
+      return;
+    }
     _isRefreshing.value = true;
     try {
+      if (source == null) {
+        final local = LocalMusicService(songDao: _songDao);
+        final result = await local.scan(
+          settings: await local.loadSettings(),
+          folderPath: _activeFolderPath,
+          isCancelled: () => !mounted,
+          onProgress: (_) {},
+        );
+        if (!mounted) return;
+        final previous = _songs.value.map((song) => song.id).toSet();
+        await _loadSongs(previousIds: previous);
+        if (mounted) {
+          AppToast.show(
+            context,
+            result.added > 0 ? '新增 ${result.added} 首音频' : '没有新增音频',
+          );
+        }
+        return;
+      }
       final result = await _webDavService.scanFolder(
         source: source,
         folderPath: _activeFolderPath,
@@ -140,12 +170,12 @@ class _FolderSongsPageState extends State<FolderSongsPage>
       if (refreshedUri.isNotEmpty) {
         _activeFolderPath = refreshedUri;
       }
-      await _loadSongs();
+      await _loadSongs(addedIds: result.addedIds);
       if (!mounted) return;
       if (result.added > 0) {
         AppToast.show(context, '新增 ${result.added} 首音频');
       } else if (result.processed == 0) {
-        AppToast.show(context, '当前文件夹暂无音频');
+        AppToast.show(context, '云端文件夹暂无音频');
       } else {
         AppToast.show(context, '已是最新（共 ${result.processed} 首）');
       }
@@ -167,7 +197,7 @@ class _FolderSongsPageState extends State<FolderSongsPage>
         s,
       );
       if (mounted) {
-        AppToast.show(context, '刷新失败：$e');
+        AppToast.show(context, '刷新失败，请稍后重试');
       }
     } finally {
       if (mounted) {
@@ -176,7 +206,25 @@ class _FolderSongsPageState extends State<FolderSongsPage>
     }
   }
 
-  Future<void> _loadSongs() async {
+  late final _loadFailed = createSignal(false);
+
+  Future<void> _loadInitialSongs() async {
+    _isLoading.value = true;
+    _loadFailed.value = false;
+    try {
+      await _loadSongs();
+    } catch (e, s) {
+      AppLog.instance.w(_logTag, '读取文件夹失败', e, s);
+      if (mounted) _loadFailed.value = true;
+    } finally {
+      if (mounted) _isLoading.value = false;
+    }
+  }
+
+  Future<void> _loadSongs({
+    Set<String> addedIds = const {},
+    Set<String>? previousIds,
+  }) async {
     final allSourceSongs = await _songDao.fetchAll(sourceId: widget.sourceId);
     final activePath = _activeFolderPath.trim();
     final folderSongs = activePath.isEmpty
@@ -192,8 +240,10 @@ class _FolderSongsPageState extends State<FolderSongsPage>
           }).toList();
 
     if (mounted) {
+      _addedIds = previousIds == null
+          ? addedIds
+          : folderSongs.map((song) => song.id).toSet().difference(previousIds);
       _songs.value = folderSongs;
-      _isLoading.value = false;
     }
   }
 
@@ -345,7 +395,11 @@ class _FolderSongsPageState extends State<FolderSongsPage>
 
   @override
   Widget build(BuildContext context) {
-    final canRefresh = _canRefreshFolder.value && !multiSelect.value;
+    final canRefresh =
+        _canRefreshFolder.value &&
+        !multiSelect.value &&
+        !_isLoading.value &&
+        !_loadFailed.value;
     final isRefreshing = _isRefreshing.value;
     return AppPageScaffold(
       extendBodyBehindAppBar: true,
@@ -357,13 +411,17 @@ class _FolderSongsPageState extends State<FolderSongsPage>
         actions: [
           if (canRefresh)
             IconButton(
+              constraints: const BoxConstraints.tightFor(
+                width: AppIconSize.tapTarget,
+                height: AppIconSize.tapTarget,
+              ),
               icon: isRefreshing
                   ? const SizedBox.square(
-                      dimension: AppSpacing.lg,
+                      dimension: AppIconSize.row,
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
                   : const Icon(AppIcons.refresh),
-              tooltip: '刷新本文件夹',
+              tooltip: isRefreshing ? '正在扫描本文件夹' : '刷新本文件夹',
               onPressed: isRefreshing ? null : _refreshFolder,
             ),
         ],
@@ -374,22 +432,57 @@ class _FolderSongsPageState extends State<FolderSongsPage>
             return const Center(child: CircularProgressIndicator());
           }
 
+          if (_loadFailed.value) {
+            return Center(
+              child: TextButton.icon(
+                onPressed: _loadInitialSongs,
+                icon: const Icon(AppIcons.refresh),
+                label: const Text('读取失败，点击重试'),
+              ),
+            );
+          }
+          final scheme = Theme.of(context).colorScheme;
           final songs = _sortedSongs(_songs.value);
           final currentId = _currentSongId.value;
           final selected = selection;
           final isAllSelected = this.isAllSelected(songs.length);
-          final pullToRefreshEnabled =
-              _canRefreshFolder.value && !multiSelect.value;
-
           if (songs.isEmpty) {
-            const empty = Center(child: Text('此文件夹没有歌曲'));
-            if (!pullToRefreshEnabled) return empty;
+            if (!canRefresh) return const Center(child: Text('此文件夹没有歌曲'));
             return RefreshIndicator(
               onRefresh: _refreshFolder,
-              child: const CustomScrollView(
-                physics: AlwaysScrollableScrollPhysics(),
+              child: CustomScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
                 slivers: [
-                  SliverFillRemaining(hasScrollBody: false, child: empty),
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: Padding(
+                      padding: AppSpacing.card,
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            AppIcons.folderOpen,
+                            size: AppIconSize.play,
+                            color: scheme.primary,
+                          ),
+                          AppSpacing.gapSm,
+                          const Text(
+                            '此文件夹没有歌曲',
+                            style: AppTypography.title,
+                            textAlign: TextAlign.center,
+                          ),
+                          AppSpacing.gapXs,
+                          Text(
+                            '下拉刷新，查找新增音频',
+                            style: AppTypography.meta.on(
+                              scheme.onSurfaceVariant,
+                            ),
+                            textAlign: TextAlign.center,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 ],
               ),
             );
@@ -397,11 +490,13 @@ class _FolderSongsPageState extends State<FolderSongsPage>
 
           Widget listView = MediaListView(
             controller: _scrollController,
-            physics: pullToRefreshEnabled
-                ? const AlwaysScrollableScrollPhysics()
-                : null,
+            physics: canRefresh ? const AlwaysScrollableScrollPhysics() : null,
             itemCount: songs.length,
-            itemExtent: _itemExtent,
+            itemExtent:
+                MediaQuery.textScalerOf(context)
+                    .scale(AppIconSize.tapTarget)
+                    .clamp(AppIconSize.tapTarget, double.infinity) +
+                AppSpacing.lg,
             bottomInset: AppPageScaffold.scrollableBottomPadding(
               context,
               hasBottomNav: !multiSelect.value,
@@ -414,9 +509,29 @@ class _FolderSongsPageState extends State<FolderSongsPage>
               final isSelected = selected.contains(song.id);
               return MediaListTile(
                 title: song.title,
+                titleBadge: _addedIds.contains(song.id)
+                    ? Container(
+                        padding: AppSpacing.hXs,
+                        decoration: BoxDecoration(
+                          color: scheme.primaryContainer,
+                          borderRadius: AppRadii.rBadge,
+                        ),
+                        child: Text(
+                          '新',
+                          semanticsLabel: '本次新增',
+                          style: AppTypography.caption.strong.on(
+                            scheme.onPrimaryContainer,
+                          ),
+                        ),
+                      )
+                    : null,
                 subtitleLeading: QualityTagBadge(song: song),
                 subtitle: song.artist,
-                leading: ArtworkWidget(song: song, size: 48, borderRadius: 8),
+                leading: ArtworkWidget(
+                  song: song,
+                  size: AppIconSize.tapTarget,
+                  borderRadius: AppRadii.card,
+                ),
                 isHighlighted: isPlaying,
                 selected: isSelected,
                 multiSelect: multiSelect.value,
@@ -440,7 +555,7 @@ class _FolderSongsPageState extends State<FolderSongsPage>
             },
           );
 
-          if (pullToRefreshEnabled) {
+          if (canRefresh) {
             listView = RefreshIndicator(
               onRefresh: _refreshFolder,
               child: listView,
@@ -466,7 +581,6 @@ class _FolderSongsPageState extends State<FolderSongsPage>
                   }
                   PlayerService.instance.playQueue(queue, 0);
                 },
-                onConfigurePlay: () {},
                 onTogglePlayMode: _togglePlayMode,
                 onSort: _showSortSheet,
                 onToggleMultiSelect: toggleMultiSelect,

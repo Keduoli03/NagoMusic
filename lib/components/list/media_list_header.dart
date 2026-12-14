@@ -14,7 +14,7 @@ class MediaListHeader extends StatelessWidget {
   final bool isSequentialPlay;
   final VoidCallback onToggleSelectAll;
   final VoidCallback onPlay;
-  final VoidCallback onConfigurePlay;
+  final VoidCallback? onConfigurePlay;
   final VoidCallback onTogglePlayMode;
   final VoidCallback onSort;
   final VoidCallback onToggleMultiSelect;
@@ -29,7 +29,7 @@ class MediaListHeader extends StatelessWidget {
     required this.isSequentialPlay,
     required this.onToggleSelectAll,
     required this.onPlay,
-    required this.onConfigurePlay,
+    this.onConfigurePlay,
     required this.onTogglePlayMode,
     required this.onSort,
     required this.onToggleMultiSelect,
