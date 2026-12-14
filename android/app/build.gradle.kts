@@ -10,7 +10,7 @@ import java.util.Properties
 
 android {
     namespace = "com.lanke.nagomusic"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -113,9 +113,9 @@ kotlin {
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
-    implementation("io.github.proify.lyricon:provider:0.1.68")
-    implementation("io.github.dokar3:quickjs-kt:1.0.0-alpha13")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("io.github.proify.lyricon:provider:0.1.85")
+    implementation("io.github.dokar3:quickjs-kt:1.1.3")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
 }
 
 flutter {

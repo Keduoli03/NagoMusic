@@ -25,15 +25,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
-import io.github.proify.lyricon.lyric.model.LyricWord
-import io.github.proify.lyricon.lyric.model.RichLyricLine
-import io.github.proify.lyricon.lyric.model.Song
-import io.github.proify.lyricon.provider.LyriconFactory
-import io.github.proify.lyricon.provider.LyriconProvider
 
 class MainActivity : AudioServiceActivity() {
     private val channelName = "com.lanke.nagomusic/meizu_lyrics"
-    private val lyriconChannelName = "com.lanke.nagomusic/lyricon"
     private val downloadsChannelName = "com.lanke.nagomusic/downloads"
     private val artworkChannelName = "com.lanke.nagomusic/native_artwork"
     private val deviceStorageChannelName = "app/device_storage"
@@ -44,8 +38,6 @@ class MainActivity : AudioServiceActivity() {
     private val notificationChannelId = "meizu_lyric_channel"
     private var flagShowTicker: Int? = null
     private var flagUpdateTicker: Int? = null
-    private var lyriconProvider: LyriconProvider? = null
-    private var lyriconEnabled = false
     private val thumbnailExecutor = java.util.concurrent.Executors.newFixedThreadPool(3)
 
     private val spectrum = PlaybackSpectrum()
@@ -129,40 +121,8 @@ class MainActivity : AudioServiceActivity() {
                 else -> result.notImplemented()
             }
         }
-        MethodChannel(
-            flutterEngine.dartExecutor.binaryMessenger,
-            lyriconChannelName
-        ).setMethodCallHandler { call, result ->
-            when (call.method) {
-                "setServiceEnabled" -> {
-                    val enabled = call.argument<Boolean>("enabled") ?: false
-                    setLyriconEnabled(enabled)
-                    result.success(null)
-                }
-                "setPlaybackState" -> {
-                    val isPlaying = call.argument<Boolean>("isPlaying") ?: false
-                    setLyriconPlaybackState(isPlaying)
-                    result.success(null)
-                }
-                "setSong" -> {
-                    val args = call.arguments as? Map<*, *>
-                    if (args != null) {
-                        setLyriconSong(args)
-                    }
-                    result.success(null)
-                }
-                "updatePosition" -> {
-                    val position = call.argument<Int>("position") ?: 0
-                    updateLyriconPosition(position.toLong())
-                    result.success(null)
-                }
-                "setDisplayTranslation" -> {
-                    val display = call.argument<Boolean>("display") ?: false
-                    setLyriconDisplayTranslation(display)
-                    result.success(null)
-                }
-                else -> result.notImplemented()
-            }
+        if (!flutterEngine.plugins.has(LyriconPlugin::class.java)) {
+            flutterEngine.plugins.add(LyriconPlugin())
         }
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -456,81 +416,6 @@ class MainActivity : AudioServiceActivity() {
             index += 1
         }
         return candidate
-    }
-
-    private fun setLyriconEnabled(enabled: Boolean) {
-        lyriconEnabled = enabled
-        val provider = ensureLyriconProvider() ?: return
-        if (enabled) {
-            provider.register()
-        } else {
-            provider.unregister()
-        }
-    }
-
-    private fun setLyriconPlaybackState(isPlaying: Boolean) {
-        if (!lyriconEnabled) return
-        lyriconProvider?.player?.setPlaybackState(isPlaying)
-    }
-
-    private fun setLyriconDisplayTranslation(display: Boolean) {
-        if (!lyriconEnabled) return
-        lyriconProvider?.player?.setDisplayTranslation(display)
-    }
-
-    private fun updateLyriconPosition(position: Long) {
-        if (!lyriconEnabled) return
-        lyriconProvider?.player?.setPosition(position)
-    }
-
-    private fun setLyriconSong(args: Map<*, *>) {
-        if (!lyriconEnabled) return
-        val lyrics = (args["lyrics"] as? List<*>)?.mapNotNull { item ->
-            val lineMap = item as? Map<*, *> ?: return@mapNotNull null
-            val begin = toLong(lineMap["begin"])
-            val end = toLong(lineMap["end"])
-            val words = (lineMap["words"] as? List<*>)?.mapNotNull { wordItem ->
-                val wordMap = wordItem as? Map<*, *> ?: return@mapNotNull null
-                LyricWord(
-                    begin = toLong(wordMap["begin"]),
-                    end = toLong(wordMap["end"]),
-                    text = wordMap["text"] as? String
-                )
-            }
-            RichLyricLine(
-                begin = begin,
-                end = end,
-                text = lineMap["text"] as? String,
-                translation = lineMap["translation"] as? String,
-                words = words
-            )
-        } ?: emptyList()
-        val song = Song(
-            id = args["id"]?.toString(),
-            name = args["name"] as? String,
-            artist = args["artist"] as? String,
-            duration = toLong(args["duration"]),
-            lyrics = lyrics
-        )
-        lyriconProvider?.player?.setSong(song)
-    }
-
-    private fun ensureLyriconProvider(): LyriconProvider? {
-        if (lyriconProvider == null) {
-            lyriconProvider = LyriconFactory.createProvider(this)
-        }
-        return lyriconProvider
-    }
-
-    private fun toLong(value: Any?): Long {
-        return when (value) {
-            is Long -> value
-            is Int -> value.toLong()
-            is Double -> value.toLong()
-            is Float -> value.toLong()
-            is String -> value.toLongOrNull() ?: 0L
-            else -> 0L
-        }
     }
 
     private fun checkSupport(): Boolean {

@@ -28,6 +28,7 @@ abstract interface class PlaybackEngine {
     int? initialIndex,
     Duration? initialPosition,
     bool preload = true,
+    List<int> playNextIndices = const [],
   });
 
   /// Append-only: never prepends at index 0 so physical indices stay stable.
@@ -40,13 +41,14 @@ abstract interface class PlaybackEngine {
   Future<void> setVolume(double volume);
   Future<void> setLoopMode(LoopMode mode);
   Future<void> setShuffleModeEnabled(bool enabled);
-  Future<void> shuffle();
+  Future<void> shuffle({List<int> playNextIndices = const []});
   Future<void> dispose();
 }
 
 /// Production [PlaybackEngine] backed by `just_audio`'s [AudioPlayer].
 class JustAudioPlaybackEngine implements PlaybackEngine {
   final AudioPlayer _player;
+  _PlayNextShuffleOrder? _shuffleOrder;
   Stream<int?> get audioSessions => _player.androidAudioSessionIdStream;
 
   JustAudioPlaybackEngine({AudioPlayer? player})
@@ -112,12 +114,18 @@ class JustAudioPlaybackEngine implements PlaybackEngine {
     int? initialIndex,
     Duration? initialPosition,
     bool preload = true,
-  }) => _player.setAudioSources(
-    sources,
-    initialIndex: initialIndex,
-    initialPosition: initialPosition,
-    preload: preload,
-  );
+    List<int> playNextIndices = const [],
+  }) {
+    final order = _shuffleOrder = _PlayNextShuffleOrder()
+      ..playNextIndices = playNextIndices;
+    return _player.setAudioSources(
+      sources,
+      initialIndex: initialIndex,
+      initialPosition: initialPosition,
+      preload: preload,
+      shuffleOrder: order,
+    );
+  }
 
   @override
   Future<void> addAudioSources(List<AudioSource> sources) =>
@@ -147,8 +155,26 @@ class JustAudioPlaybackEngine implements PlaybackEngine {
       _player.setShuffleModeEnabled(enabled);
 
   @override
-  Future<void> shuffle() => _player.shuffle();
+  Future<void> shuffle({List<int> playNextIndices = const []}) {
+    _shuffleOrder?.playNextIndices = playNextIndices;
+    return _player.shuffle();
+  }
 
   @override
   Future<void> dispose() => _player.dispose();
+}
+
+class _PlayNextShuffleOrder extends DefaultShuffleOrder {
+  List<int> playNextIndices = const [];
+
+  @override
+  void shuffle({int? initialIndex}) {
+    super.shuffle(initialIndex: initialIndex);
+    if (initialIndex == null || playNextIndices.isEmpty) return;
+    final pending = playNextIndices
+        .where((index) => index != initialIndex && index < indices.length)
+        .toSet();
+    indices.removeWhere(pending.contains);
+    indices.insertAll(1, pending);
+  }
 }

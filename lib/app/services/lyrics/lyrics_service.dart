@@ -40,20 +40,6 @@ class LyricsSnapshot {
       error: null,
     );
   }
-
-  LyricsSnapshot copyWith({
-    LyricsLoadStatus? status,
-    SongEntity? song,
-    Object? error,
-    fl.LyricModel? model,
-  }) {
-    return LyricsSnapshot(
-      status: status ?? this.status,
-      song: song ?? this.song,
-      model: model ?? this.model,
-      error: error,
-    );
-  }
 }
 
 class LyricsService {
@@ -87,6 +73,7 @@ class LyricsService {
     LyricsSnapshot.idle(),
   );
   final ValueNotifier<String?> currentLineText = ValueNotifier(null);
+  final ValueNotifier<String?> notificationLineText = ValueNotifier(null);
   final ValueNotifier<int> viewSettingsTick = ValueNotifier(0);
   late final snapshotSignal = signal(LyricsSnapshot.idle());
   late final viewSettingsTickSignal = signal(0);
@@ -114,7 +101,6 @@ class LyricsService {
     _loadForSong(current, force: true);
   }
 
-  Timer? _lyriconPosTimer;
   int _lastLyriconPositionMs = -1;
   bool _lyriconEnabled = false;
   bool _lyriconForceKaraoke = false;
@@ -193,10 +179,7 @@ class LyricsService {
     _preferWordByWord = prefs.getBool(prefsPreferWordByWord) ?? true;
     _settingsLoaded = true;
     await LyriconService.setServiceEnabled(_lyriconEnabled);
-    if (!_lyriconEnabled) {
-      _lyriconPosTimer?.cancel();
-      _lyriconPosTimer = null;
-    } else {
+    if (_lyriconEnabled) {
       final song = _player.currentSong.value;
       await _syncLyriconSong(song, snapshot.value.model);
     }
@@ -216,15 +199,23 @@ class LyricsService {
   void _onPositionChanged() {
     final pos = _player.position.value;
     controller.setProgress(pos);
-    _scheduleLyriconPosition(pos);
+    if (!_lyriconEnabled || _player.currentSong.value == null) return;
+    final ms = pos.inMilliseconds;
+    final seek = _player.isSeeking || !_player.isPlaying.value;
+    if (!seek && (ms - _lastLyriconPositionMs).abs() < 250) return;
+    _lastLyriconPositionMs = ms;
+    unawaited(LyriconService.updatePosition(ms, seek: seek));
   }
 
   void _onPlayingChanged() {
-    if (!_player.isPlaying.value) {
-      _lyriconPosTimer?.cancel();
-      _lyriconPosTimer = null;
-    }
-    _syncLyriconPlaybackState();
+    if (!_lyriconEnabled) return;
+    _lastLyriconPositionMs = _player.position.value.inMilliseconds;
+    unawaited(
+      LyriconService.setPlaybackState(
+        _player.isPlaying.value,
+        _lastLyriconPositionMs,
+      ),
+    );
   }
 
   void _onActiveIndexChanged() {
@@ -306,7 +297,7 @@ class LyricsService {
     _loadedSongId = song?.id;
 
     final seq = ++_loadSeq;
-    snapshot.value = snapshot.value.copyWith(
+    snapshot.value = LyricsSnapshot(
       status: LyricsLoadStatus.loading,
       song: song,
       model: null,
@@ -314,9 +305,10 @@ class LyricsService {
     );
     controller.lyricNotifier.value = null;
     currentLineText.value = null;
+    notificationLineText.value = null;
 
     if (song == null) {
-      snapshot.value = snapshot.value.copyWith(
+      snapshot.value = LyricsSnapshot(
         status: LyricsLoadStatus.empty,
         song: null,
         model: null,
@@ -332,7 +324,13 @@ class LyricsService {
 
     try {
       await _ensureSettingsLoaded();
-      var lrc = await _repo.loadLrc(song);
+      if (seq != _loadSeq) return;
+      // Clear the previous timeline while local or online lyrics load.
+      if (!force) unawaited(_syncLyriconSong(song, null));
+      var (lrc, yrc) = await (
+        _repo.loadLrc(song),
+        _preferWordByWord ? _repo.loadYrc(song.id) : Future<String?>.value(),
+      ).wait;
       if (seq != _loadSeq) return;
 
       // 本地（内嵌标签 / 缓存 / 同名 .lrc）都没有时，B 站曲目再去取一次视频字幕。
@@ -350,10 +348,26 @@ class LyricsService {
       if ((lrc == null || lrc.trim().isEmpty) && _onlineLyricsEnabled) {
         lrc = await _loadOnlineLyrics(song);
         if (seq != _loadSeq) return;
+        if (_preferWordByWord && lrc != null) {
+          yrc = await _repo.loadYrc(song.id);
+        }
+        if (seq != _loadSeq) return;
       }
 
-      if (lrc == null || lrc.trim().isEmpty) {
-        snapshot.value = snapshot.value.copyWith(
+      final songDuration =
+          _player.duration.value ??
+          (song.durationMs == null
+              ? null
+              : Duration(milliseconds: song.durationMs!));
+      final timed = yrc == null || yrc.trim().isEmpty
+          ? null
+          : LyricsParser.buildModelFromYrc(
+              yrc,
+              translationSource: lrc,
+              songDuration: songDuration,
+            );
+      if (timed == null && (lrc == null || lrc.trim().isEmpty)) {
+        snapshot.value = LyricsSnapshot(
           status: LyricsLoadStatus.empty,
           song: song,
           model: null,
@@ -367,31 +381,14 @@ class LyricsService {
         return;
       }
 
-      final songDuration = (song.durationMs == null)
-          ? null
-          : Duration(milliseconds: song.durationMs!);
-
-      // 有逐字歌词就优先用它：yrc 带的是真实的每字时间，而普通 LRC 只能靠整行
-      // 时长把字均摊出来。翻译仍然从上面那份 lrc 里取（yrc 不带翻译）。
-      fl.LyricModel? model;
-      if (_preferWordByWord) {
-        final yrc = await _repo.loadYrc(song.id);
-        if (seq != _loadSeq) return;
-        if (yrc != null && yrc.trim().isNotEmpty) {
-          model = LyricsParser.buildModelFromYrc(
-            yrc,
-            translationSource: lrc,
+      final model =
+          timed ??
+          LyricsParser.buildModelFromRaw(
+            lrc!,
             songDuration: songDuration,
+            predictDuration: false,
+            forceKaraoke: _viewForceKaraoke || _lyriconForceKaraoke,
           );
-        }
-      }
-
-      model ??= LyricsParser.buildModelFromRaw(
-        lrc,
-        songDuration: songDuration,
-        predictDuration: false,
-        forceKaraoke: _viewForceKaraoke || _lyriconForceKaraoke,
-      );
       if (kDebugMode) {
         final translationCount = model.lines
             .where((line) => (line.translation ?? '').trim().isNotEmpty)
@@ -403,7 +400,7 @@ class LyricsService {
       }
       controller.loadLyricModel(model);
       _updateCurrentLineText(controller.activeIndexNotifiter.value);
-      snapshot.value = snapshot.value.copyWith(
+      snapshot.value = LyricsSnapshot(
         status: LyricsLoadStatus.loaded,
         song: song,
         model: model,
@@ -414,7 +411,7 @@ class LyricsService {
     } catch (e, s) {
       AppLog.instance.e(_logTag, '加载歌词失败 song=${song.title}', e, s);
       if (seq != _loadSeq) return;
-      snapshot.value = snapshot.value.copyWith(
+      snapshot.value = LyricsSnapshot(
         status: LyricsLoadStatus.failed,
         song: song,
         model: null,
@@ -430,51 +427,31 @@ class LyricsService {
 
   void _updateCurrentLineText(int index) {
     final model = controller.lyricNotifier.value;
-    if (model == null || model.lines.isEmpty) {
-      currentLineText.value = null;
-      return;
-    }
-    if (index < 0 || index >= model.lines.length) {
-      currentLineText.value = null;
-      return;
-    }
-    final text = model.lines[index].text.trim();
+    final line = model == null || index < 0 || index >= model.lines.length
+        ? null
+        : model.lines[index];
+    final text = line?.text.trim() ?? '';
+    final translation = line?.translation?.trim() ?? '';
     currentLineText.value = text.isEmpty ? null : text;
-  }
-
-  Future<void> _syncLyriconPlaybackState() async {
-    if (!_lyriconEnabled) return;
-    await LyriconService.setPlaybackState(_player.isPlaying.value);
-  }
-
-  void _scheduleLyriconPosition(Duration position) {
-    if (!_lyriconEnabled || !_player.isPlaying.value) return;
-    _lyriconPosTimer ??= Timer.periodic(const Duration(milliseconds: 250), (
-      _,
-    ) async {
-      await _flushLyriconPosition();
-    });
-  }
-
-  Future<void> _flushLyriconPosition() async {
-    if (!_lyriconEnabled) return;
-    final ms = _player.position.value.inMilliseconds;
-    if ((ms - _lastLyriconPositionMs).abs() < 150) return;
-    _lastLyriconPositionMs = ms;
-    await LyriconService.updatePosition(ms);
+    notificationLineText.value = switch ((text, translation)) {
+      ('', '') => null,
+      ('', _) => translation,
+      _ when translation.isEmpty || translation == text => text,
+      _ => '$text · $translation',
+    };
   }
 
   Future<void> _syncLyriconSong(SongEntity? song, fl.LyricModel? model) async {
-    await LyriconService.setServiceEnabled(_lyriconEnabled);
-    if (!_lyriconEnabled) return;
-    if (song == null) return;
+    if (!_lyriconEnabled || song?.id != _player.currentSong.value?.id) return;
+    _lastLyriconPositionMs = _player.position.value.inMilliseconds;
     await LyriconService.setSong(
       song,
       model,
       hideTranslation: _lyriconHideTranslation,
+      isPlaying: _player.isPlaying.value,
+      positionMs: _lastLyriconPositionMs,
+      durationMs: _player.duration.value?.inMilliseconds,
     );
-    await LyriconService.setDisplayTranslation(!_lyriconHideTranslation);
-    await LyriconService.setPlaybackState(_player.isPlaying.value);
   }
 
   void _updateMeizuLyricForIndex(int index) {

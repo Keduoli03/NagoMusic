@@ -14,6 +14,33 @@ const _yrc = '''
 ''';
 
 void main() {
+  test('网易云前置时间 YRC 保留首尾字，按绝对时间对齐双语歌词', () {
+    const raw = '[1000,900](1000,300,0)Hel(1300,600,0)lo';
+    final model = LyricsParser.buildModelFromYrc(
+      raw,
+      translationSource: '[00:01.02]Hello\n[00:01.02]你好',
+    )!;
+    final line = model.lines.single;
+    expect(line.text, 'Hello');
+    expect(line.translation, '你好');
+    expect(line.words!.first.start.inMilliseconds, 1000);
+    expect(line.words!.last.end!.inMilliseconds, 1900);
+    expect(LyricsParser.buildModelFromRaw(raw).lines.single.text, 'Hello');
+  });
+
+  test('普通歌词入口也识别 QQ 后置时间，超出容差的译文不会误配', () {
+    const raw = '[1000,900]Hel(1000,300)lo(1300,600)';
+    expect(
+      LyricsParser.buildModelFromRaw(raw).lines.single.words,
+      hasLength(2),
+    );
+    final model = LyricsParser.buildModelFromYrc(
+      raw,
+      translationSource: '[00:01.04]Hello\n[00:01.04]你好',
+    )!;
+    expect(model.lines.single.translation, isNull);
+  });
+
   group('parseYrc', () {
     test('跳过元数据行，只留有时间的行', () {
       final lines = LyricsParser.parseYrc(_yrc);

@@ -16,7 +16,7 @@ publish_to: "none" # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 2.1.1+21
+version: 2.1.2+22
 
 environment:
   sdk: ^3.10.8
@@ -39,11 +39,11 @@ dependencies:
   dio: ^5.4.0
   archive: ^4.0.0
   crypto: ^3.0.6
-  signals: ^6.3.0
-  signals_flutter: ^6.3.0
+  signals: ^7.1.0
+  signals_flutter: ^7.1.0
   just_audio: ^0.10.5
   audio_session: ^0.2.2
-  permission_handler: ^12.0.1
+  permission_handler: ^13.1.1
   photo_manager: ^3.2.0
   flutter_lyric:
     path: plugins/flutter_lyric
@@ -56,24 +56,24 @@ dependencies:
   path: ^1.9.1
   path_provider: ^2.1.5
   shelf: ^1.4.1
-  file_picker: ^10.3.10
-  image_cropper: ^13.0.0
+  file_picker: ^13.6.3
+  image_cropper: ^14.0.0
   audio_service: ^0.18.18
-  flutter_local_notifications: ^17.2.2
+  flutter_local_notifications: ^23.0.4
   lpinyin: ^2.0.3
   flutter_image_compress: ^2.4.0
   audio_metadata_reader: ^1.4.2
   flutter_displaymode: ^0.7.0
   url_launcher: ^6.3.1
-  skeletonizer: ^2.1.3
-  package_info_plus: ^8.0.2
+  skeletonizer: ^3.0.0
+  package_info_plus: ^10.2.2
   qr_flutter: ^4.1.0
   # 图标统一入口由 lib/app/theme/app_icons.dart 封装，页面不得直接依赖图标库。
   phosphoricons_flutter: ^1.0.0
   # 统一组件库（Miuix + HyperOS 4 玻璃组件）与底栏/浮层 iOS 27 液态玻璃（对齐 reader 项目）。
   flutter_miuix: ^1.4.0
   liquid_glass_widgets: ^1.26.1
-  flutter_secure_storage: 9.2.4
+  flutter_secure_storage: ^11.2.0
   morphnext: ^0.8.0
 
 dev_dependencies:

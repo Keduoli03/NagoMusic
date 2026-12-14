@@ -1,8 +1,8 @@
 import 'dart:ui' show VoidCallback;
 
 import 'package:flutter/widgets.dart' show ValueNotifier;
-import 'package:flutter_lyric/core/lyric_parse.dart';
 
+import '../src/model/lyric_document.dart';
 import 'lyric_model.dart';
 
 enum LyricEvent {
@@ -86,9 +86,9 @@ class LyricController {
   }
 
   void loadLyric(String lyric, {String? translationLyric}) {
-    final lyricModel = LyricParse.parse(
+    final lyricModel = LyricDocument.parse(
       lyric,
-      translationLyric: translationLyric,
+      translation: translationLyric,
     );
     loadLyricModel(lyricModel);
   }
@@ -97,8 +97,7 @@ class LyricController {
     notifyEvent(LyricEvent.stopSelection);
     notifyEvent(LyricEvent.reset);
     lyricNotifier.value = lyricModel;
-    activeIndexNotifiter.value = getIndexByProgress(progressNotifier.value);
-    lyricOffset = lyricModel.offset;
+    lyricOffset = lyricModel.offset.inMilliseconds;
   }
 
   void setProgress(Duration progress) {

@@ -1,4 +1,5 @@
 import '../../../app/theme/app_icon_size.dart';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -1013,9 +1014,14 @@ class _PlaylistSheet extends StatefulWidget {
 }
 
 class _PlaylistSheetState extends State<_PlaylistSheet> {
-  static const double _itemExtent = 64;
-  late final ScrollController _controller;
-  int _lastIndex = -1;
+  late int _lastIndex = widget.player.currentIndexSignal.value;
+  late final ScrollController _controller = ScrollController(
+    initialScrollOffset: _calcOffset(
+      _lastIndex,
+      widget.player.queueSignal.value.length,
+    ),
+  );
+  late double _itemExtent;
 
   double _calcOffset(int index, int length) {
     if (index <= 0 || length <= 0) return 0;
@@ -1024,15 +1030,18 @@ class _PlaylistSheetState extends State<_PlaylistSheet> {
   }
 
   @override
-  void initState() {
-    super.initState();
-    _lastIndex = widget.player.currentIndexSignal.value;
-    _controller = ScrollController(
-      initialScrollOffset: _calcOffset(
-        _lastIndex,
-        widget.player.queueSignal.value.length,
-      ),
-    );
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final scale = MediaQuery.textScalerOf(context);
+    const title = AppTypography.bodyLg;
+    const caption = AppTypography.caption;
+    final textHeight =
+        scale.scale(title.fontSize!) * title.height! +
+        scale.scale(caption.fontSize!) * caption.height! +
+        AppSpacing.xs;
+    _itemExtent =
+        math.max(AppSpacing.playGlyph, textHeight).ceilToDouble() +
+        AppSpacing.lg;
   }
 
   @override
@@ -1134,11 +1143,12 @@ class _PlaylistSheetState extends State<_PlaylistSheet> {
                           final song = queue[index];
                           final isCurrent = index == currentIndex;
                           return RepaintBoundary(
-                            key: ValueKey(song.id),
+                            key: ObjectKey(song),
                             child: _QueueItem(
                               song: song,
                               index: index,
                               isCurrent: isCurrent,
+                              playNext: widget.player.isQueuedToPlayNext(song),
                               playing: playing,
                               accent: scheme.primary,
                               textColor: textColor,
@@ -1226,11 +1236,14 @@ class _PlaylistHeader extends StatelessWidget {
                               color: secondaryTextColor,
                             ),
                             const SizedBox(width: 5),
-                            Text(
-                              '$modeLabel · $current/$total',
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                color: secondaryTextColor,
+                            Flexible(
+                              child: Text(
+                                '$modeLabel · $current/$total',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppTypography.caption.on(
+                                  secondaryTextColor,
+                                ),
                               ),
                             ),
                           ],
@@ -1277,6 +1290,7 @@ class _QueueItem extends StatelessWidget {
   final SongEntity song;
   final int index;
   final bool isCurrent;
+  final bool playNext;
   final bool playing;
   final Color accent;
   final Color textColor;
@@ -1288,6 +1302,7 @@ class _QueueItem extends StatelessWidget {
     required this.song,
     required this.index,
     required this.isCurrent,
+    required this.playNext,
     required this.playing,
     required this.accent,
     required this.textColor,
@@ -1331,20 +1346,21 @@ class _QueueItem extends StatelessWidget {
                           song.title.trim().isEmpty ? '未知歌曲' : song.title,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
+                          style: AppTypography.bodyLg.copyWith(
                             color: titleColor,
-                            fontSize: 15,
                             fontWeight: isCurrent
                                 ? FontWeight.w700
                                 : FontWeight.w600,
                           ),
                         ),
-                        const SizedBox(height: 2),
+                        AppSpacing.gapXs,
                         Text(
-                          artist,
+                          playNext ? '下一首播放 · $artist' : artist,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(color: artistColor, fontSize: 12),
+                          style: AppTypography.caption.copyWith(
+                            color: playNext ? accent : artistColor,
+                          ),
                         ),
                       ],
                     ),
@@ -1370,7 +1386,7 @@ class _QueueItem extends StatelessWidget {
   }
 
   Widget _buildCover() {
-    const size = 44.0;
+    const size = AppSpacing.playGlyph;
     return SizedBox(
       width: size,
       height: size,

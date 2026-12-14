@@ -147,11 +147,7 @@ class _AppAppearanceSettingsPageState extends State<AppAppearanceSettingsPage> {
   /// Pick a source image, launch the uCrop editor with the aspect ratio of the
   /// current device screen, and save the cropped output as the new background.
   Future<void> _pickAndCropBackground(BuildContext context) async {
-    final result = await FilePicker.platform.pickFiles(
-      type: FileType.image,
-      allowMultiple: false,
-    );
-    final file = result?.files.first;
+    final file = await FilePicker.pickFile(type: FileType.image);
     if (file?.path == null) return;
 
     // Use the device's short/long dimensions so the crop frame matches what

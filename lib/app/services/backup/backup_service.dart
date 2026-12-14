@@ -331,7 +331,7 @@ class BackupService {
   /// there. Returns the written file path, or null if the picker was cancelled.
   /// Falls back to the app documents directory only when [directory] is given.
   Future<String?> exportToPickedDirectory(BackupSections sections) async {
-    final directoryPath = await FilePicker.platform.getDirectoryPath();
+    final directoryPath = await FilePicker.getDirectoryPath();
     if (directoryPath == null || directoryPath.trim().isEmpty) return null;
     return exportToFile(sections, directory: directoryPath);
   }
@@ -360,11 +360,11 @@ class BackupService {
 
   /// Opens a file picker; returns the file contents or null if cancelled.
   Future<String?> pickBackupFile() async {
-    final result = await FilePicker.platform.pickFiles(
+    final result = await FilePicker.pickFile(
       type: FileType.custom,
       allowedExtensions: ['json'],
     );
-    final path = result?.files.firstOrNull?.path;
+    final path = result?.path;
     if (path == null) return null;
     return File(path).readAsString();
   }
