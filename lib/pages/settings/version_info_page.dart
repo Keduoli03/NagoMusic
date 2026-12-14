@@ -108,25 +108,22 @@ class _VersionInfoPageState extends State<VersionInfoPage>
 
   Future<void> _checkUpdate() async {
     if (_checking) return;
-    setState(() => _checking = true);
+    setState(() {
+      _checking = true;
+      _updateInfo = null;
+    });
     try {
       final current = await AppUpdateService.instance.currentVersion();
-      final info = await AppUpdateService.instance.checkLatest(current);
       if (!mounted) return;
-      setState(() => _updateInfo = info);
-      if (info.hasUpdate) {
-        await showAppUpdateDialog(context, info: info, currentVersion: current);
-      } else {
-        await showLatestVersionDialog(context, currentVersion: current);
-      }
-    } catch (e, s) {
-      AppLog.instance.w(_logTag, '检查更新失败', e, s);
-      if (!mounted) return;
-      await showUpdateFailedDialog(context);
+      await showUpdateCheckDialog(
+        context,
+        currentVersion: current,
+        onResult: (info) {
+          if (mounted) setState(() => _updateInfo = info);
+        },
+      );
     } finally {
-      if (mounted) {
-        setState(() => _checking = false);
-      }
+      if (mounted) setState(() => _checking = false);
     }
   }
 

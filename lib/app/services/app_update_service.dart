@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
@@ -22,21 +24,21 @@ class AppUpdateInfo {
 class AppUpdateService {
   static const String _logTag = 'AppUpdateService';
 
-  AppUpdateService._();
+  AppUpdateService({Dio? client}) : _dio = client ?? Dio();
 
-  static final AppUpdateService instance = AppUpdateService._();
+  static final AppUpdateService instance = AppUpdateService();
 
   static const String releasePageUrl =
       'https://github.com/Keduoli03/NagoMusic/releases/latest';
   static const String latestReleaseApiUrl =
       'https://api.github.com/repos/Keduoli03/NagoMusic/releases/latest';
 
-  final Dio _dio = Dio(
-    BaseOptions(
-      connectTimeout: const Duration(seconds: 8),
-      receiveTimeout: const Duration(seconds: 8),
-    ),
+  final Dio _dio;
+  Future<AppUpdateInfo>? _pending;
+  static final _releaseTag = RegExp(
+    r'^[vV]?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$',
   );
+  static const _tagPath = '/Keduoli03/NagoMusic/releases/tag/';
 
   String? _cachedVersion;
 
@@ -59,19 +61,76 @@ class AppUpdateService {
   }
 
   Future<AppUpdateInfo> checkLatest(String currentVersion) async {
-    final response = await _dio.get<Map<String, dynamic>>(latestReleaseApiUrl);
-    final data = response.data ?? <String, dynamic>{};
-    final tag = (data['tag_name'] as String? ?? '').trim();
-    final name = (data['name'] as String?)?.trim();
-    final url = (data['html_url'] as String?)?.trim();
-    final body = (data['body'] as String?)?.trim();
-    final latest = tag.isEmpty ? currentVersion : _normalizeVersion(tag);
+    // Launch and manual checks can overlap. Share only the network result.
+    final release = await (_pending ??= _fetchRelease().whenComplete(
+      () => _pending = null,
+    ));
     return AppUpdateInfo(
-      latestVersion: latest,
-      releaseName: name == null || name.isEmpty ? null : name,
-      releaseUrl: url == null || url.isEmpty ? releasePageUrl : url,
-      releaseNotes: body == null || body.isEmpty ? null : body,
-      hasUpdate: _compareVersions(latest, currentVersion) > 0,
+      latestVersion: release.latestVersion,
+      releaseUrl: release.releaseUrl,
+      releaseName: release.releaseName,
+      releaseNotes: release.releaseNotes,
+      hasUpdate: _compareVersions(release.latestVersion, currentVersion) > 0,
+    );
+  }
+
+  Future<AppUpdateInfo> _fetchRelease() async {
+    try {
+      return await _request(useWeb: false);
+    } on Exception {
+      // GitHub's web redirect works independently of the REST rate limit.
+      return _request(useWeb: true);
+    }
+  }
+
+  Future<AppUpdateInfo> _request({required bool useWeb}) async {
+    final token = CancelToken();
+    const limit = Duration(seconds: 4);
+    final response = await _dio
+        .request<Object?>(
+          useWeb ? releasePageUrl : latestReleaseApiUrl,
+          cancelToken: token,
+          options: Options(
+            method: useWeb ? 'HEAD' : 'GET',
+            headers: const {'User-Agent': 'NagoMusic'},
+            followRedirects: false,
+            responseType: useWeb ? ResponseType.plain : ResponseType.json,
+            validateStatus: (status) =>
+                useWeb ? status == 302 || status == 301 : status == 200,
+          ),
+        )
+        .timeout(
+          limit,
+          onTimeout: () {
+            token.cancel();
+            throw TimeoutException('检查更新超时', limit);
+          },
+        );
+    String? field(String key) {
+      final data = response.data;
+      final value = data is Map ? data[key] : null;
+      return value is String && value.trim().isNotEmpty ? value.trim() : null;
+    }
+
+    String? tag;
+    if (useWeb) {
+      final location = response.headers.value('location') ?? '';
+      final uri = Uri.parse(releasePageUrl).resolve(location);
+      if (uri.origin == 'https://github.com' && uri.path.startsWith(_tagPath)) {
+        tag = uri.path.substring(_tagPath.length);
+      }
+    } else {
+      tag = field('tag_name');
+    }
+    if (tag == null || !_releaseTag.hasMatch(tag)) {
+      throw const FormatException('发布信息缺少有效版本号');
+    }
+    return AppUpdateInfo(
+      latestVersion: _normalizeVersion(tag),
+      releaseName: field('name'),
+      releaseNotes: field('body'),
+      releaseUrl: 'https://github.com$_tagPath$tag',
+      hasUpdate: false,
     );
   }
 

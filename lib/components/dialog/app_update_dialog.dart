@@ -1,278 +1,284 @@
-import '../../app/theme/app_icon_size.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
-import 'package:nagomusic/app/theme/app_icons.dart';
 
 import '../../app/services/app_update_service.dart';
+import '../../app/services/log/log.dart';
+import '../../app/theme/app_icon_size.dart';
+import '../../app/theme/tokens.dart';
 import '../feedback/app_toast.dart';
+import 'app_dialog.dart';
 
-Future<void> _openUrl(BuildContext context, String url) async {
-  final uri = Uri.parse(url);
-  if (await canLaunchUrl(uri)) {
-    await launchUrl(uri, mode: LaunchMode.externalApplication);
-  } else if (context.mounted) {
-    await Clipboard.setData(ClipboardData(text: url));
-    if (context.mounted) {
-      AppToast.show(context, '无法打开浏览器，地址已复制');
-    }
-  }
-}
-
-/// Polished "update available" prompt. Shown for both manual checks and the
-/// auto-check-on-launch flow.
 Future<void> showAppUpdateDialog(
   BuildContext context, {
   required AppUpdateInfo info,
   required String currentVersion,
-}) {
-  return showDialog<void>(
-    context: context,
-    builder: (context) =>
-        _UpdateAvailableDialog(info: info, currentVersion: currentVersion),
-  );
-}
+}) => showDialog<void>(
+  context: context,
+  builder: (_) => _UpdateDialog(currentVersion: currentVersion, initial: info),
+);
 
-/// "Already on the latest version" confirmation (manual check only).
-Future<void> showLatestVersionDialog(
+Future<void> showUpdateCheckDialog(
   BuildContext context, {
   required String currentVersion,
-}) {
-  final scheme = Theme.of(context).colorScheme;
-  return showDialog<void>(
-    context: context,
-    builder: (context) => AlertDialog(
-      icon: Icon(AppIcons.checkCircle, color: scheme.primary, size: 32),
-      title: const Text('已是最新版本'),
-      content: Text('当前版本 $currentVersion 已是最新版本。'),
-      actions: [
-        FilledButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('好的'),
-        ),
-      ],
-    ),
-  );
-}
+  required ValueChanged<AppUpdateInfo> onResult,
+  AppUpdateService? service,
+}) => showDialog<void>(
+  context: context,
+  builder: (_) => _UpdateDialog(
+    currentVersion: currentVersion,
+    onResult: onResult,
+    service: service ?? AppUpdateService.instance,
+  ),
+);
 
-/// "Check failed" dialog with manual fallbacks (manual check only).
-Future<void> showUpdateFailedDialog(BuildContext context) {
-  final scheme = Theme.of(context).colorScheme;
-  return showDialog<void>(
-    context: context,
-    builder: (context) => AlertDialog(
-      icon: Icon(AppIcons.cloudOff, color: scheme.error, size: 30),
-      title: const Text('检查更新失败'),
-      content: const Text('无法连接更新服务，请检查网络后重试，或手动打开发布页面。'),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('关闭'),
-        ),
-        TextButton(
-          onPressed: () async {
-            await Clipboard.setData(
-              const ClipboardData(text: AppUpdateService.releasePageUrl),
-            );
-            if (!context.mounted) return;
-            Navigator.pop(context);
-            AppToast.show(context, '更新地址已复制');
-          },
-          child: const Text('复制地址'),
-        ),
-        FilledButton(
-          onPressed: () {
-            Navigator.pop(context);
-            _openUrl(context, AppUpdateService.releasePageUrl);
-          },
-          child: const Text('手动打开'),
-        ),
-      ],
-    ),
-  );
-}
-
-class _UpdateAvailableDialog extends StatelessWidget {
-  final AppUpdateInfo info;
-  final String currentVersion;
-
-  const _UpdateAvailableDialog({
-    required this.info,
+class _UpdateDialog extends StatefulWidget {
+  const _UpdateDialog({
     required this.currentVersion,
+    this.initial,
+    this.onResult,
+    this.service,
   });
+  final String currentVersion;
+  final AppUpdateInfo? initial;
+  final ValueChanged<AppUpdateInfo>? onResult;
+  final AppUpdateService? service;
+
+  @override
+  State<_UpdateDialog> createState() => _UpdateDialogState();
+}
+
+class _UpdateDialogState extends State<_UpdateDialog> {
+  AppUpdateInfo? _info;
+  bool _failed = false;
+  String get _url => _info?.releaseUrl ?? AppUpdateService.releasePageUrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _info = widget.initial;
+    if (_info == null) _check();
+  }
+
+  Future<void> _check() async {
+    if (_failed) setState(() => _failed = false);
+    try {
+      final result = await widget.service!.checkLatest(widget.currentVersion);
+      if (!mounted) return;
+      setState(() => _info = result);
+      widget.onResult?.call(result);
+    } catch (e, stack) {
+      AppLog.instance.w('UpdateDialog', '检查更新失败', e, stack);
+      if (mounted) setState(() => _failed = true);
+    }
+  }
+
+  Future<void> _copy() async {
+    try {
+      await Clipboard.setData(ClipboardData(text: _url));
+      if (mounted) AppToast.show(context, '发布页地址已复制');
+    } catch (e, stack) {
+      AppLog.instance.w('UpdateDialog', '复制地址失败', e, stack);
+      if (mounted) AppToast.show(context, '复制失败，请稍后重试');
+    }
+  }
+
+  Future<void> _open() async {
+    try {
+      if (await launchUrl(
+        Uri.parse(_url),
+        mode: LaunchMode.externalApplication,
+      )) {
+        if (mounted) Navigator.pop(context);
+        return;
+      }
+    } catch (e, stack) {
+      AppLog.instance.w('UpdateDialog', '打开发布页失败', e, stack);
+    }
+    if (mounted) await _copy();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final notes = (info.releaseNotes ?? '').trim();
-    return Dialog(
-      clipBehavior: Clip.antiAlias,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 420),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            // Header
-            Container(
-              padding: const EdgeInsets.fromLTRB(20, 22, 20, 18),
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [scheme.primary, scheme.tertiary],
-                ),
-              ),
-              child: Row(
+    final colors = Theme.of(context).colorScheme;
+    final available = _info?.hasUpdate == true;
+    final loading = _info == null && !_failed;
+    final (icon, title) = switch (_info?.hasUpdate) {
+      true => (AppIcons.download, '发现新版本 v${_info!.latestVersion}'),
+      false => (AppIcons.checkCircle, '已是最新版本'),
+      null when _failed => (AppIcons.cloudOff, '暂时无法检查更新'),
+      null => (AppIcons.arrowsClockwise, '正在检查更新'),
+    };
+    final notes = (_info?.releaseNotes ?? '')
+        .split('\n')
+        .map(
+          (line) => line
+              .trim()
+              .replaceFirst(RegExp(r'^(?:[-*]|#{1,6})\s+'), '')
+              .replaceAll('**', '')
+              .replaceFirst(RegExp(r'^NagoMusic\s+v?\d+\.\d+\.\d+\s*·\s*'), ''),
+        )
+        .where(
+          (line) => line.isNotEmpty && !line.startsWith('Merge pull request #'),
+        );
+    final accent = _failed ? colors.error : colors.primary;
+    return AppDialogShell(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Container(
-                    width: 44,
-                    height: 44,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.22),
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(
-                      AppIcons.sparkle,
-                      color: Colors.white,
-                      size: 24,
-                    ),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          '发现新版本',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 18,
-                            fontWeight: FontWeight.w800,
+                  Row(
+                    children: [
+                      if (available)
+                        ClipRRect(
+                          borderRadius: AppRadii.rCard,
+                          child: Image.asset(
+                            '开发文档/NagoAPP图标.png',
+                            width: AppIconSize.tapTarget,
+                            height: AppIconSize.tapTarget,
+                          ),
+                        )
+                      else
+                        DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: _failed
+                                ? colors.errorContainer
+                                : colors.primaryContainer,
+                            borderRadius: AppRadii.rCard,
+                          ),
+                          child: Padding(
+                            padding: AppSpacing.cardTight,
+                            child: Icon(
+                              icon,
+                              size: AppIconSize.navigation,
+                              color: _failed
+                                  ? colors.onErrorContainer
+                                  : colors.onPrimaryContainer,
+                            ),
                           ),
                         ),
-                        if (info.releaseName != null) ...[
-                          const SizedBox(height: 2),
-                          Text(
-                            info.releaseName!,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: Colors.white.withValues(alpha: 0.9),
-                              fontSize: 13,
+                      AppSpacing.wGapMd,
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              title,
+                              style: AppTypography.topBar.on(colors.onSurface),
+                            ),
+                            AppSpacing.gapXs,
+                            Text(
+                              'NagoMusic · 当前版本 ${widget.currentVersion}',
+                              style: AppTypography.meta.on(
+                                colors.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (available && notes.isNotEmpty) ...[
+                    AppSpacing.gapLg,
+                    Divider(
+                      height: AppSpacing.xs,
+                      color: colors.outlineVariant,
+                    ),
+                    for (final note in notes) ...[
+                      AppSpacing.gapMd,
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('•', style: AppTypography.body.on(accent)),
+                          AppSpacing.wGapSm,
+                          Expanded(
+                            child: Text(
+                              note,
+                              style: AppTypography.body.on(colors.onSurface),
                             ),
                           ),
                         ],
+                      ),
+                    ],
+                  ],
+                  if (loading) ...[
+                    AppSpacing.gapXl,
+                    const LinearProgressIndicator(),
+                  ],
+                  if (_failed) ...[
+                    AppSpacing.gapLg,
+                    Text(
+                      '请检查网络连接后重试，也可以直接前往 GitHub 查看最新版本。',
+                      style: AppTypography.body.on(colors.onSurfaceVariant),
+                    ),
+                    AppSpacing.gapSm,
+                    Wrap(
+                      children: [
+                        TextButton.icon(
+                          onPressed: _open,
+                          icon: const Icon(
+                            AppIcons.openInNew,
+                            size: AppIconSize.auxiliary,
+                          ),
+                          label: const Text('打开发布页'),
+                        ),
+                        TextButton.icon(
+                          onPressed: _copy,
+                          icon: const Icon(
+                            AppIcons.copy,
+                            size: AppIconSize.auxiliary,
+                          ),
+                          label: const Text('复制地址'),
+                        ),
                       ],
                     ),
-                  ),
+                  ],
                 ],
               ),
             ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 4),
-              child: Row(
+          ),
+          AppSpacing.gapXl,
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final close = AppDialogButton(
+                label: available
+                    ? '稍后'
+                    : loading || _failed
+                    ? '取消'
+                    : '好的',
+                filled: !loading && !available && !_failed,
+                onTap: () => Navigator.pop(context),
+              );
+              if (!available && !_failed) return close;
+              final action = AppDialogButton(
+                label: available ? '前往下载' : '重新检查',
+                filled: true,
+                onTap: available ? _open : _check,
+              );
+              final size = MediaQuery.textScalerOf(
+                context,
+              ).scale(AppTypography.bodyLg.fontSize!);
+              if (constraints.maxWidth <
+                  (size * 4 + AppSpacing.xxl) * 2 + AppSpacing.sm) {
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [action, AppSpacing.gapSm, close],
+                );
+              }
+              return Row(
                 children: [
-                  _VersionChip(label: currentVersion, dim: true),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    child: Icon(
-                      AppIcons.arrowRight,
-                      size: AppIconSize.row,
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-                  _VersionChip(label: info.latestVersion, dim: false),
+                  Expanded(child: close),
+                  AppSpacing.wGapSm,
+                  Expanded(child: action),
                 ],
-              ),
-            ),
-            if (notes.isNotEmpty)
-              Flexible(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
-                  child: Container(
-                    width: double.infinity,
-                    constraints: const BoxConstraints(maxHeight: 240),
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: scheme.surfaceContainerHighest.withValues(
-                        alpha: 0.5,
-                      ),
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: SingleChildScrollView(
-                      child: Text(
-                        notes,
-                        style: TextStyle(
-                          fontSize: 13,
-                          height: 1.5,
-                          color: scheme.onSurface.withValues(alpha: 0.9),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(context),
-                    child: const Text('稍后'),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton.icon(
-                    onPressed: () {
-                      Navigator.pop(context);
-                      _openUrl(
-                        context,
-                        info.releaseUrl ?? AppUpdateService.releasePageUrl,
-                      );
-                    },
-                    icon: const Icon(AppIcons.download, size: AppIconSize.row),
-                    label: const Text('前往下载'),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _VersionChip extends StatelessWidget {
-  final String label;
-  final bool dim;
-
-  const _VersionChip({required this.label, required this.dim});
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      decoration: BoxDecoration(
-        color: dim
-            ? scheme.surfaceContainerHighest.withValues(alpha: 0.6)
-            : scheme.primary.withValues(alpha: 0.14),
-        borderRadius: BorderRadius.circular(999),
-        border: dim
-            ? null
-            : Border.all(color: scheme.primary.withValues(alpha: 0.5)),
-      ),
-      child: Text(
-        label,
-        style: TextStyle(
-          fontSize: 13,
-          fontWeight: FontWeight.w700,
-          color: dim ? scheme.onSurfaceVariant : scheme.primary,
-        ),
+              );
+            },
+          ),
+        ],
       ),
     );
   }

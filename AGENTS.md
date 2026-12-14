@@ -258,6 +258,8 @@ AppLog.instance.e(tag, message, [error, stack]); // 错误：永远记录 + 立�
 
 ### UI and Theming
 
+- 自动与手动检查更新共用 `AppDialogShell` 和 `AppDialogButton`。更新说明可滚动，操作区在窄屏或大字时纵排。自动检查只提示可用更新，手动检查失败时提供原地重试和发布页入口。
+
 - `AppTopBar` 子页面返回区默认使用 `AppIconSize.tapTarget`，标题与返回区之间使用 `AppSpacing.xs`。自定义搜索框可显式指定间距。
 - `MediaListHeader` 仅在提供双击功能时传入 `onConfigurePlay`，避免空回调延迟单击。`PlaybackModeButton` 使用 `AppIconSize.tapTarget` 保证最小热区，长文本在排序和多选入口之前截断。
 - 文件夹刷新期间保持缓存列表可用，下拉和顶栏共用刷新状态。仅标记最近一次成功刷新实际新增的音频，使用 `MediaListTile.titleBadge` 与主题配色。

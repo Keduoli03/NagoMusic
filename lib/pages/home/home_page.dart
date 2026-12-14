@@ -109,7 +109,11 @@ class _HomePageState extends State<HomePage> with OwnedSignalsMixin {
     try {
       final current = await AppUpdateService.instance.currentVersion();
       final info = await AppUpdateService.instance.checkLatest(current);
-      if (!mounted || !info.hasUpdate) return;
+      if (!mounted ||
+          !info.hasUpdate ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
       await showAppUpdateDialog(context, info: info, currentVersion: current);
     } catch (e, s) {
       AppLog.instance.w(_logTag, '启动时自动检查更新失败', e, s);
