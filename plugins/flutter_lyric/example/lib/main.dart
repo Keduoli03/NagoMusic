@@ -3,7 +3,7 @@ import 'dart:ui';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_lyric/flutter_lyric.dart';
+import 'package:flutter_lyric/legacy.dart';
 import 'package:flutter_lyric_example/show_lyric.dart';
 import 'package:just_audio/just_audio.dart';
 

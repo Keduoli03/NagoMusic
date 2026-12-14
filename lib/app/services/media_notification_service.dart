@@ -94,7 +94,9 @@ class _NagoAudioHandler extends BaseAudioHandler
 
   _NagoAudioHandler(this.player) {
     player.snapshot.addListener(_syncFromPlayer);
-    LyricsService.instance.currentLineText.addListener(_onLyricLineChanged);
+    LyricsService.instance.notificationLineText.addListener(
+      _onLyricLineChanged,
+    );
     MediaNotificationSettings.showLyrics.addListener(
       _onNotificationSettingsChanged,
     );
@@ -107,9 +109,11 @@ class _NagoAudioHandler extends BaseAudioHandler
     MediaNotificationSettings.showFavoriteAction.addListener(
       _onNotificationSettingsChanged,
     );
-    _currentLyricLine = LyricsService.instance.currentLineText.value;
+    _lastSongId = player.snapshot.value.song?.id;
+    _currentLyricLine = LyricsService.instance.notificationLineText.value;
     _loadPlatformCapabilities();
     _syncFromPlayer();
+    _refreshFavoriteState();
   }
 
   Future<void> _loadPlatformCapabilities() async {
@@ -251,7 +255,7 @@ class _NagoAudioHandler extends BaseAudioHandler
       _queueWindowEnd = (center + _queueWindowRadius + 1).clamp(0, len);
     }
     final slice = full.sublist(_queueWindowStart, _queueWindowEnd);
-    queue.add([for (final song in slice) _itemFromSong(song, _visibleLyricLine, MediaNotificationSettings.lyricOnTop.value)]);
+    queue.add([for (final song in slice) _itemFromSong(song, null, false)]);
   }
 
   void _syncMediaItem() {
@@ -313,7 +317,7 @@ class _NagoAudioHandler extends BaseAudioHandler
   }
 
   void _onLyricLineChanged() {
-    _currentLyricLine = LyricsService.instance.currentLineText.value;
+    _currentLyricLine = LyricsService.instance.notificationLineText.value;
     _syncMediaItem();
   }
 
@@ -321,7 +325,7 @@ class _NagoAudioHandler extends BaseAudioHandler
     if (!MediaNotificationSettings.showLyrics.value) {
       _currentLyricLine = null;
     } else {
-      _currentLyricLine = LyricsService.instance.currentLineText.value;
+      _currentLyricLine = LyricsService.instance.notificationLineText.value;
     }
     _syncMediaItem();
     _syncPlaybackState(player.snapshot.value, force: true);

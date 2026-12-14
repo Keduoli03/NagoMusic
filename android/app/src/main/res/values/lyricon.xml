@@ -1,0 +1,6 @@
+<resources>
+    <string-array name="lyricon_module_tags" translatable="false">
+        <item>$syllable</item>
+        <item>$translation</item>
+    </string-array>
+</resources>

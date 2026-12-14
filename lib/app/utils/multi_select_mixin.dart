@@ -1,13 +1,14 @@
+import 'owned_signals_mixin.dart';
 import 'package:flutter/widgets.dart';
-import 'package:signals_flutter/signals_flutter.dart';
 
 /// 列表页「多选模式」的共用状态与操作。
 ///
 /// 各列表页此前都各自声明 `_multiSelect` / `_selectedIds` 两个 signal，
 /// 并重复实现进入/退出多选、全选、单项切换等逻辑；这里统一持有。
 ///
-/// 使用页面需要同时 `with SignalsMixin`（本 mixin 依赖 [createSignal]）。
-mixin MultiSelectMixin<T extends StatefulWidget> on State<T>, SignalsMixin<T> {
+/// 使用页面需要同时 `with OwnedSignalsMixin`（本 mixin 依赖 [createSignal]）。
+mixin MultiSelectMixin<T extends StatefulWidget>
+    on State<T>, OwnedSignalsMixin<T> {
   late final multiSelect = createSignal(false);
   late final selectedIds = createSignal<Set<String>>(<String>{});
 

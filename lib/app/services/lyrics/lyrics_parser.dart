@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter_lyric/core/lyric_model.dart' as fl;
+import 'package:flutter_lyric/flutter_lyric.dart' show YrcParser;
 
 class ParsedLyricLine {
   final Duration? time;
@@ -596,14 +597,68 @@ class LyricsParser {
     bool predictDuration = true,
     bool forceKaraoke = false,
   }) {
+    if (_wordHeader.hasMatch(lrc)) {
+      final timed = buildModelFromYrc(lrc, songDuration: songDuration);
+      if (timed != null) return timed;
+    }
+    final modelLines = _parseTimedLrc(lrc);
+    if (modelLines.isEmpty) {
+      final parsed = parseLrc(lrc);
+      final textOnly = parsed.where((e) => e.time == null).toList();
+      final count = textOnly.length;
+      if (count > 0) {
+        final totalMs = (songDuration?.inMilliseconds ?? (count * 3000));
+        final rawStepMs = totalMs ~/ count;
+        final stepMs = rawStepMs.clamp(1500, 6000);
+        for (int i = 0; i < count; i++) {
+          final start = Duration(milliseconds: stepMs * i);
+          var end = Duration(milliseconds: stepMs * (i + 1));
+          if (songDuration != null && i == count - 1) {
+            end = songDuration;
+          }
+          if (end <= start) {
+            end = start + const Duration(seconds: 3);
+          }
+          final line = textOnly[i];
+          final text = line.text;
+          if (text.isEmpty) continue;
+          final words = (forceKaraoke || predictDuration)
+              ? _generateWords(text, start, end)
+              : null;
+          modelLines.add(
+            fl.LyricLine(
+              start: start,
+              end: end,
+              text: text,
+              translation: line.translation,
+              words: words,
+            ),
+          );
+        }
+      }
+      modelLines.sort((a, b) => a.start.compareTo(b.start));
+    }
+
+    final fixedLines = _normalizeLines(
+      modelLines,
+      songDuration: songDuration,
+      forceKaraoke: forceKaraoke,
+      predictDuration: predictDuration,
+    );
+
+    return fl.LyricModel(lines: fixedLines);
+  }
+
+  static List<fl.LyricLine> _parseTimedLrc(String lrc) {
     final modelLines = <fl.LyricLine>[];
     final rawLines = lrc.split(_lineBreak).where((e) => e.trim().isNotEmpty);
     final indexByTime = <int, int>{};
 
+    var latest = -1;
     void addLine(fl.LyricLine line) {
       final ms = line.start.inMilliseconds;
       var index = indexByTime[ms] ?? -1;
-      if (index < 0) {
+      if (index < 0 && ms <= latest + _mergeToleranceMs) {
         // For nearby timestamps, the previous scan selected the most recently
         // inserted line. Exact timestamps always take precedence.
         for (
@@ -620,7 +675,10 @@ class LyricsParser {
       } else {
         _mergeDuplicateLine(modelLines, index, line);
       }
-      if (modelLines.length > length) indexByTime[ms] = length;
+      if (modelLines.length > length) {
+        latest = math.max(latest, ms);
+        indexByTime[ms] = length;
+      }
     }
 
     for (final raw in rawLines) {
@@ -630,7 +688,9 @@ class LyricsParser {
       final matches = _lrcTime.allMatches(raw).toList();
       if (matches.isEmpty) continue;
 
-      final fullText = raw.replaceAll(_lrcTime, '').trim();
+      final fullText = matches.length == 1 && matches.first.start == 0
+          ? raw.substring(matches.first.end).trim()
+          : raw.replaceAll(_lrcTime, '').trim();
       if (fullText.isEmpty) continue;
       if (fullText.startsWith('/*') ||
           fullText.startsWith('//') ||
@@ -710,52 +770,14 @@ class LyricsParser {
 
     _mergeOffsetTranslationLines(modelLines);
 
-    if (modelLines.isEmpty) {
-      final parsed = parseLrc(lrc);
-      final textOnly = parsed.where((e) => e.time == null).toList();
-      final count = textOnly.length;
-      if (count > 0) {
-        final totalMs = (songDuration?.inMilliseconds ?? (count * 3000));
-        final rawStepMs = totalMs ~/ count;
-        final stepMs = rawStepMs.clamp(1500, 6000);
-        for (int i = 0; i < count; i++) {
-          final start = Duration(milliseconds: stepMs * i);
-          var end = Duration(milliseconds: stepMs * (i + 1));
-          if (songDuration != null && i == count - 1) {
-            end = songDuration;
-          }
-          if (end <= start) {
-            end = start + const Duration(seconds: 3);
-          }
-          final line = textOnly[i];
-          final text = line.text;
-          if (text.isEmpty) continue;
-          final words = (forceKaraoke || predictDuration)
-              ? _generateWords(text, start, end)
-              : null;
-          modelLines.add(
-            fl.LyricLine(
-              start: start,
-              end: end,
-              text: text,
-              translation: line.translation,
-              words: words,
-            ),
-          );
-        }
-      }
-      modelLines.sort((a, b) => a.start.compareTo(b.start));
-    }
-
-    final fixedLines = _normalizeLines(
-      modelLines,
-      songDuration: songDuration,
-      forceKaraoke: forceKaraoke,
-      predictDuration: predictDuration,
-    );
-
-    return fl.LyricModel(lines: fixedLines);
+    return modelLines;
   }
+
+  static final _wordHeader = RegExp(r'^\s*\[\d+,\d+\]', multiLine: true);
+  static final _prefixTiming = RegExp(
+    r'^\s*\[\d+,\d+\]\(\d+,\d+,\d+\)',
+    multiLine: true,
+  );
 
   // --------------------------------------------------------------- 逐字歌词
   //
@@ -777,6 +799,18 @@ class LyricsParser {
   /// 解析逐字歌词，返回带 [fl.LyricWord] 的行。识别不出行头的行（`[ti:]` 等
   /// 元数据）直接跳过。
   static List<fl.LyricLine> parseYrc(String yrc) {
+    // 网易云 YRC 以时间开头，QQ 和本地历史缓存把时间写在字后面。
+    if (_prefixTiming.hasMatch(yrc)) {
+      try {
+        final document = YrcParser().parse(yrc.replaceAll(_lineBreak, '\n'));
+        if (document.lines.any((line) => line.words?.isNotEmpty ?? false)) {
+          return document.lines;
+        }
+      } on FormatException {
+        // An invalid numeric field must not block the LRC fallback.
+      }
+      return [];
+    }
     final out = <fl.LyricLine>[];
     for (final raw in yrc.split(_lineBreak)) {
       final line = raw.trim();
@@ -862,37 +896,40 @@ class LyricsParser {
 
     // 复用普通解析：它已经会把「同时间戳的第二行」合并成 translation，
     // 所以这里拿到的就是配好对的原文/译文。
-    final reference = buildModelFromRaw(source, predictDuration: false);
-    if (reference.lines.isEmpty) return lines;
-
-    final byTime = <int, String>{};
-    for (final line in reference.lines) {
-      final translation = (line.translation ?? '').trim();
-      if (translation.isEmpty) continue;
-      byTime[line.start.inMilliseconds] = translation;
-    }
-    if (byTime.isEmpty) return lines;
-
-    String? lookup(int ms) {
-      final exact = byTime[ms];
-      if (exact != null) return exact;
-      for (final entry in byTime.entries) {
-        if ((entry.key - ms).abs() <= _mergeToleranceMs) return entry.value;
-      }
-      return null;
-    }
-
-    return lines
-        .map(
-          (line) => fl.LyricLine(
-            start: line.start,
-            end: line.end,
-            text: line.text,
-            translation: lookup(line.start.inMilliseconds),
-            words: line.words,
-          ),
-        )
+    final reference = _parseTimedLrc(source);
+    // Both timelines are sorted. Keep the cursor at the first candidate in
+    // the tolerance window and prefer an exact match over an earlier one.
+    final translated = reference
+        .where((line) => _hasText(line.translation))
         .toList();
+    if (translated.isEmpty) return lines;
+    var cursor = 0;
+    return lines.map((line) {
+      final ms = line.start.inMilliseconds;
+      while (cursor < translated.length &&
+          translated[cursor].start.inMilliseconds < ms - _mergeToleranceMs) {
+        cursor++;
+      }
+      String? translation;
+      for (var i = cursor; i < translated.length; i++) {
+        final candidate = translated[i];
+        final delta = candidate.start.inMilliseconds - ms;
+        if (delta > _mergeToleranceMs) break;
+        translation ??= candidate.translation;
+        if (delta == 0) {
+          translation = candidate.translation;
+          break;
+        }
+      }
+      if (translation == null) return line;
+      return fl.LyricLine(
+        start: line.start,
+        end: line.end,
+        text: line.text,
+        translation: translation.trim(),
+        words: line.words,
+      );
+    }).toList();
   }
 
   /// 补齐行尾和字尾时间。
@@ -935,6 +972,13 @@ class LyricsParser {
             );
 
       List<fl.LyricWord>? words = line.words;
+      if (currentEnd == effectiveEnd &&
+          words != null &&
+          words.isNotEmpty &&
+          words.every((word) => word.end != null && word.end! > word.start)) {
+        fixedLines.add(line);
+        continue;
+      }
       if (words != null && words.isNotEmpty) {
         final fixedWords = <fl.LyricWord>[];
         for (int w = 0; w < words.length; w++) {

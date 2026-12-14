@@ -1,3 +1,7 @@
+## 4.1.0+nago.1
+
+- Synced lib/src and the public entry point from ozyl/flutter_lyric@bf95c80. NagoMusic keeps its custom painter, selection and controller in the legacy entry point, sharing the 4.1 document model.
+
 ## [3.0.2]
 * feat: add FallbackParser to provide safe handling for unsupported lyric formats
 

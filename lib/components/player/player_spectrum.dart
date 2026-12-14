@@ -96,7 +96,7 @@ class _PlayerSpectrumState extends State<PlayerSpectrum>
               width: PlayerArt.spectrumWidth,
               height: kMinInteractiveDimension,
               child: Center(
-                child: Watch.builder(
+                child: SignalBuilder(
                   builder: (context) {
                     if (!active ||
                         !enabled ||

@@ -22,6 +22,19 @@ void main() {
       });
 
       final repo = LyricsRepository();
+      final changes = <String>[];
+      final subscription = LyricsRepository.changes.listen(changes.add);
+      await repo.saveMatchedLyrics(
+        'pair',
+        '[00:01]Hi',
+        '[1000,300]Hi(1000,300)',
+      );
+      expect(await repo.loadYrc('pair'), '[1000,300]Hi(1000,300)');
+      expect(changes, ['pair']);
+      await repo.saveMatchedLyrics('pair', '[00:01]Bye', '');
+      expect(await repo.loadYrc('pair'), isNull);
+      expect(changes, ['pair', 'pair']);
+      await subscription.cancel();
       final songs = List.generate(
         38,
         (i) => SongEntity(

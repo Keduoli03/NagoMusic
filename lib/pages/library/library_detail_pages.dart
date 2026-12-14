@@ -13,6 +13,7 @@ import '../../app/state/song_state.dart';
 import '../../app/theme/tokens.dart';
 import '../../app/utils/library_sort_keys.dart';
 import '../../components/index.dart';
+import '../../app/utils/owned_signals_mixin.dart';
 import '../songs/show_song_detail_sheet.dart';
 
 export '../../app/utils/library_sort_keys.dart';
@@ -94,7 +95,7 @@ _buildArtistDetail((List<SongEntity>, String) input) {
   return (songs: filtered, albumNames: grouped.keys.toSet(), albums: albums);
 }
 
-class ArtistDetailPage extends StatefulWidget {
+class ArtistDetailPage extends SignalStatefulWidget {
   final String artistName;
 
   const ArtistDetailPage({super.key, required this.artistName});
@@ -103,7 +104,8 @@ class ArtistDetailPage extends StatefulWidget {
   State<ArtistDetailPage> createState() => _ArtistDetailPageState();
 }
 
-class _ArtistDetailPageState extends State<ArtistDetailPage> with SignalsMixin {
+class _ArtistDetailPageState extends State<ArtistDetailPage>
+    with OwnedSignalsMixin {
   final SongDao _songDao = SongDao();
 
   late final _loading = createSignal(true);
@@ -141,7 +143,7 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> with SignalsMixin {
         backgroundColor: Colors.transparent,
         elevation: 0,
       ),
-      body: Watch.builder(
+      body: SignalBuilder(
         builder: (context) {
           final theme = Theme.of(context);
           final isDark = theme.brightness == Brightness.dark;
@@ -392,7 +394,7 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> with SignalsMixin {
   }
 }
 
-class AlbumDetailPage extends StatefulWidget {
+class AlbumDetailPage extends SignalStatefulWidget {
   final String albumName;
 
   const AlbumDetailPage({super.key, required this.albumName});
@@ -401,7 +403,8 @@ class AlbumDetailPage extends StatefulWidget {
   State<AlbumDetailPage> createState() => _AlbumDetailPageState();
 }
 
-class _AlbumDetailPageState extends State<AlbumDetailPage> with SignalsMixin {
+class _AlbumDetailPageState extends State<AlbumDetailPage>
+    with OwnedSignalsMixin {
   final SongDao _songDao = SongDao();
   final StatsService _statsService = StatsService.instance;
 
@@ -464,7 +467,7 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> with SignalsMixin {
             _sortAscending.value = value;
             _sortSongs();
           },
-          extra: Watch.builder(
+          extra: SignalBuilder(
             builder: (context) {
               return AppSettingSwitchTile(
                 title: '显示专辑封面',
@@ -498,7 +501,7 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> with SignalsMixin {
           const SizedBox(width: 8),
         ],
       ),
-      body: Watch.builder(
+      body: SignalBuilder(
         builder: (context) {
           final theme = Theme.of(context);
           final isDark = theme.brightness == Brightness.dark;

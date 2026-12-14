@@ -27,6 +27,7 @@ import '../../components/feedback/app_toast.dart';
 import '../library/playlist_picker_sheet.dart';
 import 'online_match_sheet.dart';
 import '../../app/utils/format_utils.dart';
+import '../../app/utils/owned_signals_mixin.dart';
 import '../../app/utils/library_sort_keys.dart' as library_keys;
 
 class SongDetailSheet extends StatefulWidget {
@@ -717,7 +718,7 @@ class _SongInfoSheetState extends State<SongInfoSheet> {
   }
 }
 
-class SongScrapeSheet extends StatefulWidget {
+class SongScrapeSheet extends SignalStatefulWidget {
   final SongEntity song;
 
   const SongScrapeSheet({super.key, required this.song});
@@ -726,7 +727,8 @@ class SongScrapeSheet extends StatefulWidget {
   State<SongScrapeSheet> createState() => _SongScrapeSheetState();
 }
 
-class _SongScrapeSheetState extends State<SongScrapeSheet> with SignalsMixin {
+class _SongScrapeSheetState extends State<SongScrapeSheet>
+    with OwnedSignalsMixin {
   static const String _logTag = 'SongScrapeSheet';
 
   final SongDao _dao = SongDao();
@@ -907,7 +909,7 @@ class _SongScrapeSheetState extends State<SongScrapeSheet> with SignalsMixin {
 
   @override
   Widget build(BuildContext context) {
-    return Watch.builder(
+    return SignalBuilder(
       builder: (context) {
         final theme = Theme.of(context);
         final secondary = theme.brightness == Brightness.dark

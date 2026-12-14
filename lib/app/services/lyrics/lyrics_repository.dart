@@ -66,6 +66,7 @@ class LyricsRepository {
   }
 
   Future<void> removeCachedLrc(String songId) async {
+    await removeCachedYrc(songId);
     try {
       final file = await _cacheFileForSongId(songId);
       if (await file.exists()) {
@@ -75,15 +76,26 @@ class LyricsRepository {
     } catch (e, s) {
       AppLog.instance.w(_logTag, '删除歌词缓存失败 songId=$songId', e, s);
     }
-    // 逐字歌词是同一份歌词的另一种形态，清歌词就得连它一起清；留着的话
-    // 「清除」之后播放页还会拿旧的逐字词显示。
-    await removeCachedYrc(songId);
   }
 
   // ------------------------------------------------------------ 逐字歌词缓存
   //
   // 和普通 LRC 分开存：yrc 不带翻译，翻译仍然只在 `.lrc` 那份里。加载时两份都
   // 读，用 yrc 的逐字时间 + lrc 的翻译拼出最终模型。
+
+  /// Both files describe one timeline. Notify listeners only after both writes.
+  Future<bool> saveMatchedLyrics(String songId, String lrc, String yrc) async {
+    final text = lrc.trim();
+    if (text.isEmpty) return false;
+    if (!await _writeToCache(songId, text, notify: false)) return false;
+    final timed = yrc.trim();
+    if (timed.isEmpty ||
+        !await _writeToCache(songId, timed, extension: 'yrc', notify: false)) {
+      await removeCachedYrc(songId);
+    }
+    _notifyChanged(songId);
+    return true;
+  }
 
   Future<void> saveYrcToCache(String songId, String content) async {
     // 和 saveLrcToCache 一样先剥掉 BOM，否则第一行的 `[` 前面多一个不可见字符，
@@ -202,7 +214,7 @@ class LyricsRepository {
     }
   }
 
-  Future<void> _writeToCache(
+  Future<bool> _writeToCache(
     String songId,
     String content, {
     String extension = 'lrc',
@@ -216,11 +228,11 @@ class LyricsRepository {
         await file.parent.create(recursive: true);
         await file.writeAsString(content, flush: true);
       }
-      if (notify) {
-        _notifyChanged(songId);
-      }
+      if (notify) _notifyChanged(songId);
+      return true;
     } catch (e, s) {
       AppLog.instance.w(_logTag, '写入歌词缓存失败 songId=$songId', e, s);
+      return false;
     }
   }
 

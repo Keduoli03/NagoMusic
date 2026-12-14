@@ -11,16 +11,18 @@ import '../../../app/services/lyrics/lyrics_service.dart';
 import '../../../app/services/player_service.dart';
 import '../../../components/index.dart';
 import 'widgets/lyrics_actions_bar.dart';
+import '../../../app/utils/owned_signals_mixin.dart';
 import 'widgets/lyrics_drag_to_seek.dart';
 
-class PlayerLyricsView extends StatefulWidget {
+class PlayerLyricsView extends SignalStatefulWidget {
   const PlayerLyricsView({super.key});
 
   @override
   State<PlayerLyricsView> createState() => _PlayerLyricsViewState();
 }
 
-class _PlayerLyricsViewState extends State<PlayerLyricsView> with SignalsMixin {
+class _PlayerLyricsViewState extends State<PlayerLyricsView>
+    with OwnedSignalsMixin {
   static const String _prefsFontSize = 'lyrics_view_font_size';
   static const String _prefsActiveFontSize = 'lyrics_view_active_font_size';
   static const String _prefsLineGap = 'lyrics_view_line_gap';
@@ -198,7 +200,7 @@ class _PlayerLyricsViewState extends State<PlayerLyricsView> with SignalsMixin {
           maxChildSize: 0.95,
           snap: true,
           builder: (context, scrollController) {
-            return Watch.builder(
+            return SignalBuilder(
               builder: (context) {
                 final fontSize = _fontSize.value;
                 final activeFontSize = _activeFontSize.value;
@@ -497,7 +499,7 @@ class _PlayerLyricsViewState extends State<PlayerLyricsView> with SignalsMixin {
     final player = PlayerService.instance;
     final lyrics = LyricsService.instance;
 
-    return Watch.builder(
+    return SignalBuilder(
       builder: (context) {
         final dragLyrics = _dragLyrics.value;
         final dragSeek = _dragSeek.value;
@@ -659,7 +661,7 @@ class _PlayerLyricsViewState extends State<PlayerLyricsView> with SignalsMixin {
                             style: style,
                           ),
                           if (dragLyrics)
-                            Watch.builder(
+                            SignalBuilder(
                               builder: (context) {
                                 final selecting =
                                     lyrics.isSelectingSignal.value;

@@ -33,6 +33,7 @@ run() {
 run "根项目" "."
 run "packages/bili_api" "packages/bili_api"
 run "packages/media_cache" "packages/media_cache"
+run "plugins/flutter_lyric" "plugins/flutter_lyric"
 
 if (( fail )); then
   echo "有测试套件失败，见上面的输出。"

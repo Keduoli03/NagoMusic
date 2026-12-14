@@ -17,6 +17,9 @@ UI 规范更新日期：2026-12-14
 - `PlayerStylePreset` 的名称是存档键。新增版式在此声明能力，设置页和快捷面板共用 `PlayerStyleGrid`，不修改播放队列和全局配色。
 - 普通主题预览与播放页共享 `PlayerComposition` 和 `ThemeStage`，绘制材质见 `lib/app/theme/player_art.dart`。缩略图静止，离屏、暂停和减少动态效果时停止循环绘制。横屏分栏只显示一份完整歌词。
 
+- 播放队列在歌曲副标题显示「下一首播放」标记，仅标记紧接当前曲目且仍待优先播放的条目。随机播放先播完这段队列，再继续随机。手动跳离或拖散这段队列时，优先状态只保留当前曲目之后连续的指定条目。
+- 媒体通知启用歌词时，在当前歌词字段中同时显示可用的原文与译文，歌词置顶设置决定该字段的位置。切歌和关闭歌词时清除旧歌词。
+
 This guide is for coding agents working in `nagomusic` (Flutter/Dart).
 It documents the build/lint/test workflow and the code conventions used in this repo.
 

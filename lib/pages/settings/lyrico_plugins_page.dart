@@ -1,5 +1,4 @@
 import '../../app/theme/app_icon_size.dart';
-import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -108,17 +107,13 @@ class _LyricoPluginsPageState extends State<LyricoPluginsPage> {
     if (_importingZip) return;
     setState(() => _importingZip = true);
     try {
-      final result = await FilePicker.platform.pickFiles(
+      final picked = await FilePicker.pickFile(
         type: FileType.custom,
         allowedExtensions: const ['zip'],
-        withData: true,
       );
-      if (result == null || result.files.isEmpty) return;
-      final picked = result.files.first;
-      final bytes =
-          picked.bytes ??
-          (picked.path != null ? await File(picked.path!).readAsBytes() : null);
-      if (bytes == null || bytes.isEmpty) {
+      if (picked == null) return;
+      final bytes = await picked.readAsBytes();
+      if (bytes.isEmpty) {
         if (!mounted) return;
         AppToast.show(context, '无法读取所选 ZIP 文件', type: ToastType.error);
         return;

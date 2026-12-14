@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -10,6 +11,7 @@ import 'package:nagomusic/app/services/player/playback_state_persistence.dart';
 import 'package:nagomusic/app/services/player_service.dart';
 import 'package:nagomusic/app/state/settings_state.dart';
 import 'package:nagomusic/app/state/song_state.dart';
+import 'package:nagomusic/pages/player/widgets/player_bottom_panel.dart';
 
 SongEntity _song(
   String id, {
@@ -173,6 +175,7 @@ class FakePlaybackEngine implements PlaybackEngine {
     int? initialIndex,
     Duration? initialPosition,
     bool preload = true,
+    List<int> playNextIndices = const [],
   }) async {
     setAudioSourcesCallCount++;
     _interruptPendingSetSources();
@@ -309,14 +312,16 @@ class FakePlaybackEngine implements PlaybackEngine {
   }
 
   @override
-  Future<void> shuffle() async {
+  Future<void> shuffle({List<int> playNextIndices = const []}) async {
     if (_sources.length <= 1) return;
     final current = _currentIndex;
     final rest = [
       for (var i = 0; i < _sources.length; i++)
-        if (i != current) i,
+        if (i != current && !playNextIndices.contains(i)) i,
     ].reversed.toList();
-    _shuffleOrder = current == null ? rest : [current, ...rest];
+    _shuffleOrder = current == null
+        ? [...playNextIndices, ...rest]
+        : [current, ...playNextIndices, ...rest];
   }
 
   void emitAutoAdvance(int physicalIndex) {
@@ -393,6 +398,45 @@ void main() {
     AppCacheSettings.onLimitChanged ??= (_) {};
     await AppLaunchPlaybackSettings.ensureLoaded();
     await AppLaunchPlaybackSettings.setAutoPlayOnAppLaunch(false);
+  });
+
+  testWidgets('播放队列在窄屏和放大字体下显示下一首的标记', (tester) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final player = _createPlayer(FakePlaybackEngine());
+    addTearDown(player.dispose);
+
+    await tester.runAsync(() async {
+      await player.playQueue(_songs(3), 0);
+      await player.pause();
+      await player.playNext(_song('queued'));
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: TextScaler.linear(2)),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showPlayerPlaylistSheet(context, player),
+              child: const Text('打开队列'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('打开队列'));
+    await tester.pumpAndSettle();
+    expect(find.text('下一首播放 · Artist queued'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   group('PlaybackQueueWindow', () {
@@ -575,6 +619,49 @@ void main() {
       expect(player.currentIndex.value, 1);
       expect(player.currentSong.value?.id, 's1');
       expect(engine.currentIndex, 5);
+    });
+
+    test('随机播放优先消费指定曲目，自动切歌与手动下一首保持顺序', () async {
+      final engine = FakePlaybackEngine();
+      final player = _createPlayer(engine);
+      addTearDown(player.dispose);
+
+      final songs = _songs(4);
+      await player.playQueue(songs, 0);
+      await player.setPlaybackMode(PlaybackMode.shuffle);
+      await player.insertNext([songs[2], songs[1]]);
+
+      final inserted = player.queue.value.sublist(1, 3);
+      expect(inserted.map((song) => song.id), ['s2', 's1']);
+      expect(inserted.every(player.isQueuedToPlayNext), isTrue);
+      expect(engine.nextIndex, 1);
+
+      engine.emitAutoAdvance(engine.nextIndex!);
+      await _pumpMicrotasks();
+      expect(player.currentSong.value?.id, 's2');
+      expect(player.isQueuedToPlayNext(inserted.first), isFalse);
+      expect(engine.nextIndex, 2);
+
+      await player.next();
+      expect(player.currentSong.value?.id, 's1');
+      expect(player.isQueuedToPlayNext(inserted.last), isFalse);
+      expect(player.playbackMode.value, PlaybackMode.shuffle);
+    });
+
+    test('移除下一首的重复条目时保留原队列中的歌曲', () async {
+      final engine = FakePlaybackEngine();
+      final player = _createPlayer(engine);
+      addTearDown(player.dispose);
+      final songs = _songs(3);
+      await player.playQueue(songs, 0);
+      await player.playNext(songs.last);
+
+      expect(player.isQueuedToPlayNext(player.queue.value[1]), isTrue);
+      await player.removeFromQueue(1);
+      expect(player.queue.value, songs);
+      expect(player.queue.value.any(player.isQueuedToPlayNext), isFalse);
+      await player.next();
+      expect(player.currentSong.value?.id, 's1');
     });
 
     test('单曲循环模式下手动 next() 与 previous() 仍可正常切歌', () async {

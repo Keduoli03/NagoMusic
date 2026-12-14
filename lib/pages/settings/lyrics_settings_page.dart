@@ -7,9 +7,10 @@ import '../../app/services/lyrico/lyrico_plugin_manager.dart';
 import '../../app/services/lyrico/lyrico_plugin_models.dart';
 import '../../app/services/lyrics/lyrics_service.dart';
 import '../../app/services/player/song_metadata_persister.dart';
+import '../../app/utils/owned_signals_mixin.dart';
 import '../../components/index.dart';
 
-class LyricsSettingsPage extends StatefulWidget {
+class LyricsSettingsPage extends SignalStatefulWidget {
   const LyricsSettingsPage({super.key});
 
   @override
@@ -17,7 +18,7 @@ class LyricsSettingsPage extends StatefulWidget {
 }
 
 class _LyricsSettingsPageState extends State<LyricsSettingsPage>
-    with SignalsMixin {
+    with OwnedSignalsMixin {
   static const String _prefsMeizuLyrics = 'lyrics_meizu_enabled';
   static const String _prefsLyriconEnabled = 'lyrics_lyricon_enabled';
   static const String _prefsLyriconForceKaraoke =
@@ -130,7 +131,7 @@ class _LyricsSettingsPageState extends State<LyricsSettingsPage>
 
   @override
   Widget build(BuildContext context) {
-    return Watch.builder(
+    return SignalBuilder(
       builder: (context) {
         if (_loading.value) {
           return const Scaffold(

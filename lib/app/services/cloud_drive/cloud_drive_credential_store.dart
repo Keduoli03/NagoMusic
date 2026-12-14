@@ -70,7 +70,9 @@ class SecureCloudDriveCredentialStore implements CloudDriveCredentialStore {
 
   SecureCloudDriveCredentialStore._internal();
 
-  static const _storage = FlutterSecureStorage();
+  static const _storage = FlutterSecureStorage(
+    aOptions: AndroidOptions(migrateWithBackup: true, resetOnError: false),
+  );
   static const _keyPrefix = 'cloud_drive_credentials_v1_';
 
   String _key(String sourceId) => '$_keyPrefix$sourceId';

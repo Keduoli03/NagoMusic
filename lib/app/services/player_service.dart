@@ -49,6 +49,25 @@ class PlayerService with WidgetsBindingObserver {
   final StatsService _statsService = StatsService.instance;
   final PlaybackQueueWindow _window = PlaybackQueueWindow();
   final Random _random = Random();
+  final Set<SongEntity> _playNextEntries = Set.identity();
+
+  bool isQueuedToPlayNext(SongEntity entry) => _playNextEntries.contains(entry);
+
+  List<int> _playNextIndices(List<SongEntity> songs, int current) {
+    final indices = <int>[];
+    for (var i = current + 1; i < songs.length; i++) {
+      if (!_playNextEntries.contains(songs[i])) break;
+      indices.add(i);
+    }
+    return indices;
+  }
+
+  void _retainPlayNextEntries(List<SongEntity> songs, int current) {
+    if (_playNextEntries.isEmpty) return;
+    final pending = _playNextIndices(songs, current);
+    _playNextEntries.retainAll(pending.map((index) => songs[index]));
+  }
+
   AudioSession? _audioSession;
 
   ValueNotifier<Duration> get position => _state.position;
@@ -118,6 +137,7 @@ class PlayerService with WidgetsBindingObserver {
   bool _playbackModeExplicitlySet = false;
   bool _applyingPlaybackMode = false;
   bool _isSeeking = false;
+  bool get isSeeking => _isSeeking;
   Duration? _seekTarget;
   bool _audioInterrupted = false;
   bool _wasPlayingBeforeInterruption = false;
@@ -328,6 +348,7 @@ class PlayerService with WidgetsBindingObserver {
     final song = list[idx];
     final previousSongId = currentSong.value?.id;
     final songChanged = previousSongId != song.id;
+    if (idx != currentIndex.value) _retainPlayNextEntries(list, idx);
     currentIndex.value = idx;
     if (songChanged) {
       _prefetchTriggeredIndex = -1;
@@ -417,7 +438,7 @@ class PlayerService with WidgetsBindingObserver {
           if (index >= 0 &&
               list[index].localCoverPath != updated.localCoverPath) {
             final next = [...list];
-            next[index] = updated;
+            next[index] = _replaceQueueEntry(list[index], updated);
             queue.value = List<SongEntity>.unmodifiable(next);
           }
           _sourceResolver.warmupPlaybackSources(
@@ -495,6 +516,7 @@ class PlayerService with WidgetsBindingObserver {
         .where((s) => (s.uri ?? '').trim().isNotEmpty)
         .toList();
     if (playable.isEmpty) return;
+    _playNextEntries.clear();
     final targetId = startIndex >= 0 && startIndex < songs.length
         ? songs[startIndex].id
         : null;
@@ -556,54 +578,38 @@ class PlayerService with WidgetsBindingObserver {
   }) async {
     if (ids.isEmpty) return;
     final toRemove = ids.toSet();
+    final songs = queue.value;
+    await _removeQueueEntries(
+      songs,
+      (index) => toRemove.contains(songs[index].id),
+      playNextIfCurrentRemoved: playNextIfCurrentRemoved,
+    );
+  }
 
-    final current = currentSong.value;
-    final oldQueue = queue.value;
-
-    if (current != null && toRemove.contains(current.id)) {
-      final remaining = oldQueue
-          .where((s) => !toRemove.contains(s.id))
-          .toList();
-      if (remaining.isEmpty || !playNextIfCurrentRemoved) {
-        await stopAndClear();
-        return;
-      }
-      var nextIndex = currentIndex.value;
-      if (nextIndex < 0) nextIndex = 0;
-      if (nextIndex >= remaining.length) nextIndex = remaining.length - 1;
-      await _reloadQueue(
-        remaining,
-        nextIndex,
-        play: true,
-        initialPosition: Duration.zero,
-      );
-      return;
+  Future<void> _removeQueueEntries(
+    List<SongEntity> songs,
+    bool Function(int) shouldRemove, {
+    bool playNextIfCurrentRemoved = true,
+  }) async {
+    final current = currentIndex.value;
+    final removedCurrent = current >= 0 && shouldRemove(current);
+    final remaining = <SongEntity>[];
+    var nextIndex = 0;
+    for (var i = 0; i < songs.length; i++) {
+      if (shouldRemove(i)) continue;
+      if (i < current) nextIndex++;
+      remaining.add(songs[i]);
     }
-
-    if (oldQueue.isEmpty) return;
-    final remaining = oldQueue.where((s) => !toRemove.contains(s.id)).toList();
-    if (remaining.length == oldQueue.length) return;
-
-    if (current == null) {
-      queue.value = List<SongEntity>.unmodifiable(remaining);
-      currentIndex.value = remaining.isEmpty ? -1 : 0;
-      currentSong.value = remaining.isEmpty ? null : remaining.first;
-      _emitSnapshot();
-      return;
-    }
-
-    final nextIndex = remaining.indexWhere((s) => s.id == current.id);
-    if (nextIndex < 0) {
+    if (remaining.length == songs.length) return;
+    if (remaining.isEmpty || (removedCurrent && !playNextIfCurrentRemoved)) {
       await stopAndClear();
       return;
     }
-    final wasPlaying = isPlaying.value;
-    final pos = position.value;
     await _reloadQueue(
       remaining,
       nextIndex,
-      play: wasPlaying,
-      initialPosition: pos,
+      play: removedCurrent || isPlaying.value,
+      initialPosition: removedCurrent ? Duration.zero : position.value,
     );
   }
 
@@ -622,6 +628,7 @@ class PlayerService with WidgetsBindingObserver {
     position.value = Duration.zero;
     duration.value = null;
     bufferedPosition.value = Duration.zero;
+    _playNextEntries.clear();
     queue.value = const [];
     currentIndex.value = -1;
     currentSong.value = null;
@@ -813,7 +820,11 @@ class PlayerService with WidgetsBindingObserver {
 
     final current = currentIndex.value.clamp(0, list.length - 1);
     final int targetLogical;
-    if (list.length == 1) {
+    if (delta > 0 &&
+        current + 1 < list.length &&
+        _playNextEntries.contains(list[current + 1])) {
+      targetLogical = current + 1;
+    } else if (list.length == 1) {
       targetLogical = 0;
     } else if (playbackMode.value == PlaybackMode.shuffle) {
       int? candidate;
@@ -970,32 +981,15 @@ class PlayerService with WidgetsBindingObserver {
     await _loadQueueInternal(list, safeTarget, autoPlay: autoPlay);
   }
 
-  Future<void> playNext(SongEntity song) async {
-    final uri = (song.uri ?? '').trim();
-    if (uri.isEmpty) return;
-
-    final oldQueue = queue.value;
-    final idx = currentIndex.value;
-    final current = currentSong.value;
-    if (oldQueue.isEmpty || current == null || idx < 0) {
-      await playQueue([song], 0);
-      return;
-    }
-
-    final insertAt = (idx + 1).clamp(0, oldQueue.length);
-    final nextQueue = List<SongEntity>.from(oldQueue);
-    nextQueue.insert(insertAt, song);
-
-    final wasPlaying = isPlaying.value;
-    final pos = position.value;
-    await _reloadQueue(nextQueue, idx, play: wasPlaying, initialPosition: pos);
-  }
+  Future<void> playNext(SongEntity song) => insertNext([song]);
 
   Future<void> insertNext(List<SongEntity> songs) async {
     final toInsert = songs
         .where((s) => (s.uri ?? '').trim().isNotEmpty)
+        .map((s) => s.copyWith())
         .toList();
     if (toInsert.isEmpty) return;
+    await _clearRestoreSession(abortLoad: true);
 
     final oldQueue = queue.value;
     final idx = currentIndex.value;
@@ -1008,10 +1002,13 @@ class PlayerService with WidgetsBindingObserver {
     final insertAt = (idx + 1).clamp(0, oldQueue.length);
     final nextQueue = List<SongEntity>.from(oldQueue);
     nextQueue.insertAll(insertAt, toInsert);
-
-    final wasPlaying = isPlaying.value;
-    final pos = position.value;
-    await _reloadQueue(nextQueue, idx, play: wasPlaying, initialPosition: pos);
+    _playNextEntries.addAll(toInsert);
+    await _loadQueueInternal(
+      nextQueue,
+      idx,
+      autoPlay: isPlaying.value || _engine.playing,
+      initialPosition: position.value,
+    );
   }
 
   Future<void> cyclePlaybackMode() async {
@@ -1066,7 +1063,7 @@ class PlayerService with WidgetsBindingObserver {
   Future<void> removeFromQueue(int index) async {
     final list = queue.value;
     if (index < 0 || index >= list.length) return;
-    await removeSongsById([list[index].id]);
+    await _removeQueueEntries(list, (i) => i == index);
   }
 
   Future<void> reorderQueue(int oldIndex, int newIndex) async {
@@ -1078,19 +1075,21 @@ class PlayerService with WidgetsBindingObserver {
     if (targetIndex > oldIndex) targetIndex -= 1;
     if (targetIndex == oldIndex) return;
 
-    final current = currentSong.value;
-    final currentId = current?.id;
+    final activeIndex = currentIndex.value;
     final wasPlaying = isPlaying.value;
     final pos = position.value;
 
     final item = oldQueue.removeAt(oldIndex);
     oldQueue.insert(targetIndex, item);
 
-    var startIndex = 0;
-    if (currentId != null) {
-      final idx = oldQueue.indexWhere((s) => s.id == currentId);
-      if (idx >= 0) startIndex = idx;
-    }
+    final startIndex = switch (activeIndex) {
+      _ when activeIndex == oldIndex => targetIndex,
+      _ when oldIndex < activeIndex && targetIndex >= activeIndex =>
+        activeIndex - 1,
+      _ when oldIndex > activeIndex && targetIndex <= activeIndex =>
+        activeIndex + 1,
+      _ => activeIndex,
+    };
 
     await _reloadQueue(
       oldQueue,
@@ -1521,8 +1520,27 @@ class PlayerService with WidgetsBindingObserver {
     try {
       if (mode == PlaybackMode.shuffle) {
         await _engine.setLoopMode(LoopMode.all);
+        if (_playNextEntries.isNotEmpty &&
+            _window.loadedCount < queue.value.length) {
+          await _loadQueueInternal(
+            queue.value,
+            currentIndex.value,
+            initialPosition: position.value,
+            autoPlay: isPlaying.value || _engine.playing,
+            applyLogicalQueue: false,
+          );
+          return;
+        }
         await _engine.setShuffleModeEnabled(true);
-        await _engine.shuffle();
+        await _engine.shuffle(
+          playNextIndices: [
+            for (final index in _playNextIndices(
+              queue.value,
+              currentIndex.value,
+            ))
+              ?_window.physicalIndexOf(index),
+          ],
+        );
         return;
       }
       await _engine.setLoopMode(
@@ -1606,6 +1624,7 @@ class PlayerService with WidgetsBindingObserver {
     Duration? initialPosition,
     bool forceResetPosition = false,
   }) {
+    _retainPlayNextEntries(songs, safeIndex);
     final targetSong = songs[safeIndex];
     final songChanged = currentSong.value?.id != targetSong.id;
     if (songChanged || forceResetPosition) {
@@ -1702,6 +1721,7 @@ class PlayerService with WidgetsBindingObserver {
       initialIndex: incremental ? 0 : index,
       initialPosition: initialPosition,
       preload: true,
+      playNextIndices: incremental ? const [] : _playNextIndices(songs, index),
     );
     if (cancelled()) return false;
     return _window.commitInitialLoad(
@@ -1800,7 +1820,9 @@ class PlayerService with WidgetsBindingObserver {
       _applyingPlaybackMode = true;
       try {
         await _engine.setShuffleModeEnabled(true);
-        await _engine.shuffle();
+        await _engine.shuffle(
+          playNextIndices: _playNextIndices(playable, safeIndex),
+        );
       } finally {
         _applyingPlaybackMode = false;
       }
@@ -1921,7 +1943,7 @@ class PlayerService with WidgetsBindingObserver {
     final idx = list.indexWhere((e) => e.id == next.id);
     if (idx >= 0) {
       final updatedQueue = [...list];
-      updatedQueue[idx] = next;
+      updatedQueue[idx] = _replaceQueueEntry(list[idx], next);
       queue.value = List<SongEntity>.unmodifiable(updatedQueue);
     }
 
@@ -1936,6 +1958,12 @@ class PlayerService with WidgetsBindingObserver {
       }
       _emitSnapshot(force: true);
     }
+  }
+
+  SongEntity _replaceQueueEntry(SongEntity entry, SongEntity updated) {
+    final replacement = updated.copyWith();
+    if (_playNextEntries.remove(entry)) _playNextEntries.add(replacement);
+    return replacement;
   }
 
   /// 外部（在线匹配、标签编辑等不经过 [SongMetadataPersister] 的写路径）改完

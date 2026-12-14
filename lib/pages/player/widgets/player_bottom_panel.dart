@@ -1,4 +1,5 @@
 import '../../../app/theme/app_icon_size.dart';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -26,6 +27,7 @@ import 'player_background.dart';
 import '../../../app/utils/format_utils.dart';
 import '../../library/playlist_picker_sheet.dart';
 import '../../songs/song_detail_sheet.dart';
+import '../../../app/utils/owned_signals_mixin.dart';
 import '../../songs/show_song_detail_sheet.dart';
 
 class PlayerBottomPanel extends StatelessWidget {
@@ -60,7 +62,7 @@ class PlayerBottomPanel extends StatelessWidget {
   }
 }
 
-class MiniLyricsPreview extends StatefulWidget {
+class MiniLyricsPreview extends SignalStatefulWidget {
   final VoidCallback onTap;
   final PlayerStylePreset stylePreset;
 
@@ -75,7 +77,7 @@ class MiniLyricsPreview extends StatefulWidget {
 }
 
 class _MiniLyricsPreviewState extends State<MiniLyricsPreview>
-    with SignalsMixin {
+    with OwnedSignalsMixin {
   static const String _prefsMiniEnabled = 'mini_lyrics_enabled';
   static const String _prefsShowTranslation = 'lyrics_view_show_translation';
   static const String _prefsMiniAlignment = 'mini_lyrics_alignment';
@@ -111,7 +113,7 @@ class _MiniLyricsPreviewState extends State<MiniLyricsPreview>
 
   @override
   Widget build(BuildContext context) {
-    return Watch.builder(
+    return SignalBuilder(
       builder: (context) {
         if (!_enabled.value) {
           return const SizedBox.shrink();
@@ -248,7 +250,7 @@ class _MiniLyricsPreviewState extends State<MiniLyricsPreview>
   }
 }
 
-class PlayerSeekBar extends StatefulWidget {
+class PlayerSeekBar extends SignalStatefulWidget {
   final PlayerService player;
   final PlayerStylePreset stylePreset;
 
@@ -262,12 +264,12 @@ class PlayerSeekBar extends StatefulWidget {
   State<PlayerSeekBar> createState() => _PlayerSeekBarState();
 }
 
-class _PlayerSeekBarState extends State<PlayerSeekBar> with SignalsMixin {
+class _PlayerSeekBarState extends State<PlayerSeekBar> with OwnedSignalsMixin {
   late final _dragValue = createSignal<double?>(null);
 
   @override
   Widget build(BuildContext context) {
-    return Watch.builder(
+    return SignalBuilder(
       builder: (context) {
         final position = widget.player.positionSignal.value;
         final duration = widget.player.durationSignal.value;
@@ -402,7 +404,7 @@ class _PlayerControls extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final iconColor = scheme.onSurface;
-    return Watch.builder(
+    return SignalBuilder(
       builder: (context) {
         final playing = player.isPlayingSignal.value;
         return Row(
@@ -453,7 +455,7 @@ class _BottomActions extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final iconColor = scheme.onSurface;
-    return Watch.builder(
+    return SignalBuilder(
       builder: (context) {
         final mode = player.playbackModeSignal.value;
         final text = player.sleepTimerDisplayTextSignal.value;
@@ -838,7 +840,7 @@ class _PlayerSheetView extends StatelessWidget {
   }
 }
 
-class _SleepTimerSheet extends StatefulWidget {
+class _SleepTimerSheet extends SignalStatefulWidget {
   final PlayerService player;
 
   const _SleepTimerSheet({required this.player});
@@ -847,7 +849,8 @@ class _SleepTimerSheet extends StatefulWidget {
   State<_SleepTimerSheet> createState() => _SleepTimerSheetState();
 }
 
-class _SleepTimerSheetState extends State<_SleepTimerSheet> with SignalsMixin {
+class _SleepTimerSheetState extends State<_SleepTimerSheet>
+    with OwnedSignalsMixin {
   late final _minutes = createSignal(30.0);
 
   @override
@@ -869,7 +872,7 @@ class _SleepTimerSheetState extends State<_SleepTimerSheet> with SignalsMixin {
     final maskColor = Theme.of(context).colorScheme.surface;
 
     final sheetHeight = MediaQuery.sizeOf(context).height * 0.4;
-    return Watch.builder(
+    return SignalBuilder(
       builder: (context) {
         final minutes = _minutes.value;
         final untilSongEnd = widget.player.sleepUntilSongEndSignal.value;
@@ -1013,9 +1016,14 @@ class _PlaylistSheet extends StatefulWidget {
 }
 
 class _PlaylistSheetState extends State<_PlaylistSheet> {
-  static const double _itemExtent = 64;
-  late final ScrollController _controller;
-  int _lastIndex = -1;
+  late int _lastIndex = widget.player.currentIndexSignal.value;
+  late final ScrollController _controller = ScrollController(
+    initialScrollOffset: _calcOffset(
+      _lastIndex,
+      widget.player.queueSignal.value.length,
+    ),
+  );
+  late double _itemExtent;
 
   double _calcOffset(int index, int length) {
     if (index <= 0 || length <= 0) return 0;
@@ -1024,15 +1032,18 @@ class _PlaylistSheetState extends State<_PlaylistSheet> {
   }
 
   @override
-  void initState() {
-    super.initState();
-    _lastIndex = widget.player.currentIndexSignal.value;
-    _controller = ScrollController(
-      initialScrollOffset: _calcOffset(
-        _lastIndex,
-        widget.player.queueSignal.value.length,
-      ),
-    );
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final scale = MediaQuery.textScalerOf(context);
+    const title = AppTypography.bodyLg;
+    const caption = AppTypography.caption;
+    final textHeight =
+        scale.scale(title.fontSize!) * title.height! +
+        scale.scale(caption.fontSize!) * caption.height! +
+        AppSpacing.xs;
+    _itemExtent =
+        math.max(AppSpacing.playGlyph, textHeight).ceilToDouble() +
+        AppSpacing.lg;
   }
 
   @override
@@ -1051,7 +1062,7 @@ class _PlaylistSheetState extends State<_PlaylistSheet> {
     final secondaryTextColor = _secondaryTextColor(useDarkText, 0.7);
     final maskColor = scheme.surface;
 
-    return Watch.builder(
+    return SignalBuilder(
       builder: (context) {
         final queue = widget.player.queueSignal.value;
         final currentIndex = widget.player.currentIndexSignal.value;
@@ -1134,11 +1145,12 @@ class _PlaylistSheetState extends State<_PlaylistSheet> {
                           final song = queue[index];
                           final isCurrent = index == currentIndex;
                           return RepaintBoundary(
-                            key: ValueKey(song.id),
+                            key: ObjectKey(song),
                             child: _QueueItem(
                               song: song,
                               index: index,
                               isCurrent: isCurrent,
+                              playNext: widget.player.isQueuedToPlayNext(song),
                               playing: playing,
                               accent: scheme.primary,
                               textColor: textColor,
@@ -1226,11 +1238,14 @@ class _PlaylistHeader extends StatelessWidget {
                               color: secondaryTextColor,
                             ),
                             const SizedBox(width: 5),
-                            Text(
-                              '$modeLabel · $current/$total',
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                color: secondaryTextColor,
+                            Flexible(
+                              child: Text(
+                                '$modeLabel · $current/$total',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppTypography.caption.on(
+                                  secondaryTextColor,
+                                ),
                               ),
                             ),
                           ],
@@ -1277,6 +1292,7 @@ class _QueueItem extends StatelessWidget {
   final SongEntity song;
   final int index;
   final bool isCurrent;
+  final bool playNext;
   final bool playing;
   final Color accent;
   final Color textColor;
@@ -1288,6 +1304,7 @@ class _QueueItem extends StatelessWidget {
     required this.song,
     required this.index,
     required this.isCurrent,
+    required this.playNext,
     required this.playing,
     required this.accent,
     required this.textColor,
@@ -1331,20 +1348,21 @@ class _QueueItem extends StatelessWidget {
                           song.title.trim().isEmpty ? '未知歌曲' : song.title,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
+                          style: AppTypography.bodyLg.copyWith(
                             color: titleColor,
-                            fontSize: 15,
                             fontWeight: isCurrent
                                 ? FontWeight.w700
                                 : FontWeight.w600,
                           ),
                         ),
-                        const SizedBox(height: 2),
+                        AppSpacing.gapXs,
                         Text(
-                          artist,
+                          playNext ? '下一首播放 · $artist' : artist,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(color: artistColor, fontSize: 12),
+                          style: AppTypography.caption.copyWith(
+                            color: playNext ? accent : artistColor,
+                          ),
                         ),
                       ],
                     ),
@@ -1370,7 +1388,7 @@ class _QueueItem extends StatelessWidget {
   }
 
   Widget _buildCover() {
-    const size = 44.0;
+    const size = AppSpacing.playGlyph;
     return SizedBox(
       width: size,
       height: size,

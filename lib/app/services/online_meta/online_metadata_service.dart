@@ -303,13 +303,7 @@ class OnlineMetadataService {
     final text = lyrics.toLrc(includeTranslation: includeTranslation);
     if (text.trim().isEmpty) return false;
 
-    await _lyrics.saveLrcToCache(songId, text, overwrite: true);
-    if (lyrics.yrc.trim().isNotEmpty) {
-      await _lyrics.saveYrcToCache(songId, lyrics.yrc);
-    } else {
-      await _lyrics.removeCachedYrc(songId);
-    }
-    return true;
+    return _lyrics.saveMatchedLyrics(songId, text, lyrics.yrc);
   }
 
   Future<Uint8List?> _fetchCoverBytes(String url) async {
