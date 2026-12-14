@@ -262,6 +262,7 @@ AppLog.instance.e(tag, message, [error, stack]); // 错误：永远记录 + 立�
 
 - `AppTopBar` 子页面返回区默认使用 `AppIconSize.tapTarget`，标题与返回区之间使用 `AppSpacing.xs`。自定义搜索框可显式指定间距。
 - `MediaListHeader` 仅在提供双击功能时传入 `onConfigurePlay`，避免空回调延迟单击。`PlaybackModeButton` 使用 `AppIconSize.tapTarget` 保证最小热区，长文本在排序和多选入口之前截断。
+- 从音源管理进入本地或 WebDAV 文件夹列表，下拉与顶栏刷新仅扫描所选音源，空列表与短列表也可下拉。进入具体目录后只扫描该目录。
 - 文件夹刷新期间保持缓存列表可用，下拉和顶栏共用刷新状态。仅标记最近一次成功刷新实际新增的音频，使用 `MediaListTile.titleBadge` 与主题配色。
 
 图标约定（2026-12-08）

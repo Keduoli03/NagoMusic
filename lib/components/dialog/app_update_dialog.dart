@@ -106,7 +106,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
     final (icon, title) = switch (_info?.hasUpdate) {
       true => (AppIcons.download, '发现新版本 v${_info!.latestVersion}'),
       false => (AppIcons.checkCircle, '已是最新版本'),
-      null when _failed => (AppIcons.cloudOff, '暂时无法检查更新'),
+      null when _failed => (AppIcons.cloudOff, '无法连接更新服务'),
       null => (AppIcons.arrowsClockwise, '正在检查更新'),
     };
     final notes = (_info?.releaseNotes ?? '')
@@ -212,29 +212,33 @@ class _UpdateDialogState extends State<_UpdateDialog> {
                   if (_failed) ...[
                     AppSpacing.gapLg,
                     Text(
-                      '请检查网络连接后重试，也可以直接前往 GitHub 查看最新版本。',
+                      '请检查网络后重试，或从 GitHub 发布页查看最新版本。',
                       style: AppTypography.body.on(colors.onSurfaceVariant),
                     ),
                     AppSpacing.gapSm,
-                    Wrap(
-                      children: [
-                        TextButton.icon(
-                          onPressed: _open,
-                          icon: const Icon(
-                            AppIcons.openInNew,
-                            size: AppIconSize.auxiliary,
-                          ),
-                          label: const Text('打开发布页'),
+                    Material(
+                      color: colors.surfaceContainerHigh,
+                      borderRadius: AppRadii.rCard,
+                      clipBehavior: Clip.antiAlias,
+                      child: ListTile(
+                        title: Text(
+                          '打开发布页',
+                          style: AppTypography.bodyLg.on(colors.onSurface),
                         ),
-                        TextButton.icon(
+                        leading: const Icon(
+                          AppIcons.openInNew,
+                          size: AppIconSize.row,
+                        ),
+                        trailing: IconButton(
+                          tooltip: '复制地址',
                           onPressed: _copy,
                           icon: const Icon(
                             AppIcons.copy,
-                            size: AppIconSize.auxiliary,
+                            size: AppIconSize.row,
                           ),
-                          label: const Text('复制地址'),
                         ),
-                      ],
+                        onTap: _open,
+                      ),
                     ),
                   ],
                 ],

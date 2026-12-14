@@ -94,7 +94,8 @@ void main() {
       onResult: (_) {},
     );
     await tester.pumpAndSettle();
-    expect(find.text('复制地址'), findsOneWidget);
+    expect(find.text('无法连接更新服务'), findsOneWidget);
+    expect(find.byTooltip('复制地址'), findsOneWidget);
     offline = false;
     await tester.tap(find.text('重新检查'));
     await tester.pumpAndSettle();

@@ -1,11 +1,12 @@
 import 'package:flutter/material.dart';
-import 'package:nagomusic/app/theme/app_icons.dart';
 import 'package:path/path.dart' as p;
 import 'package:signals/signals_flutter.dart';
 
 import '../../app/router/app_page_route.dart';
 import '../../app/services/block_list_service.dart';
 import '../../app/services/db/dao/song_dao.dart';
+import '../../app/services/log/log.dart';
+import '../../app/theme/tokens.dart';
 import '../../components/index.dart';
 import 'folder_info.dart';
 import '../../app/utils/owned_signals_mixin.dart';
@@ -22,6 +23,8 @@ class FolderBrowserPage extends SignalStatefulWidget {
     required this.sourceName,
     required this.blockedKey,
     required this.emptyText,
+    required this.onRefresh,
+    this.songDao,
     this.folderIcon = AppIcons.folder,
     this.onOpenSettings,
   });
@@ -30,6 +33,8 @@ class FolderBrowserPage extends SignalStatefulWidget {
   final String sourceName;
   final String blockedKey;
   final String emptyText;
+  final Future<void> Function() onRefresh;
+  final SongDao? songDao;
   final IconData folderIcon;
   final Future<void> Function()? onOpenSettings;
 
@@ -39,7 +44,10 @@ class FolderBrowserPage extends SignalStatefulWidget {
 
 class _FolderBrowserPageState extends State<FolderBrowserPage>
     with OwnedSignalsMixin {
-  final SongDao _songDao = SongDao();
+  late final SongDao _songDao = widget.songDao ?? SongDao();
+  late final _refreshing = createSignal(false);
+  late final _loadFailed = createSignal(false);
+  int _request = 0;
 
   late final _folders = createSignal<List<FolderInfo>>([]);
   late final _isLoading = createSignal(true);
@@ -59,52 +67,75 @@ class _FolderBrowserPageState extends State<FolderBrowserPage>
   }
 
   void _handleLibraryChanged() {
-    if (!mounted) return;
+    if (!mounted || _refreshing.value) return;
     _loadFolders(showLoading: false);
   }
 
+  Future<void> _refresh() async {
+    if (_refreshing.value || _isLoading.value) return;
+    _refreshing.value = true;
+    try {
+      await widget.onRefresh();
+    } catch (e, stack) {
+      AppLog.instance.w('FolderBrowserPage', '刷新音源失败', e, stack);
+      if (mounted) AppToast.show(context, '刷新失败，请稍后重试', type: ToastType.error);
+    } finally {
+      if (mounted) await _loadFolders(showLoading: false);
+      if (mounted) _refreshing.value = false;
+    }
+  }
+
   Future<void> _loadFolders({bool showLoading = true}) async {
-    if (showLoading) {
-      _isLoading.value = true;
-    }
-    final songs = await _songDao.fetchAll(sourceId: widget.sourceId);
-    final blocked = await BlockListService.instance.load(widget.blockedKey);
-
-    if (mounted) {
-      _blockedFolders.value = blocked;
-    }
-
-    final folderCounts = <String, int>{};
-    for (final song in songs) {
-      final uri = song.uri;
-      if (uri == null) continue;
-      // 本地路径和 WebDAV 地址都按父目录分组。
-      var dir = p.dirname(uri).replaceAll('\\', '/');
-      if (dir.endsWith('/') && dir.length > 1) {
-        dir = dir.substring(0, dir.length - 1);
+    final request = ++_request;
+    try {
+      if (showLoading) {
+        _isLoading.value = true;
       }
-      if (blocked.contains(dir)) continue;
-      folderCounts[dir] = (folderCounts[dir] ?? 0) + 1;
-    }
+      final songs = await _songDao.fetchAll(sourceId: widget.sourceId);
+      final blocked = await BlockListService.instance.load(widget.blockedKey);
 
-    final list =
-        folderCounts.entries.map((entry) {
-          final path = entry.key;
-          var name = p.basename(path);
-          if (name.isEmpty) name = path;
-          if (name.isEmpty) name = '/';
-          // WebDAV 目录名可能是百分号编码的。
-          try {
-            name = Uri.decodeComponent(name);
-          } catch (_) {}
-          return FolderInfo(id: path, name: name, count: entry.value);
-        }).toList()..sort(
-          (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
-        );
+      if (!mounted || request != _request) return;
+      _blockedFolders.value = blocked;
 
-    if (mounted) {
+      final folderCounts = <String, int>{};
+      for (final song in songs) {
+        final uri = song.uri;
+        if (uri == null) continue;
+        // 本地路径和 WebDAV 地址都按父目录分组。
+        var dir = p.dirname(uri).replaceAll('\\', '/');
+        if (dir.endsWith('/') && dir.length > 1) {
+          dir = dir.substring(0, dir.length - 1);
+        }
+        if (blocked.contains(dir)) continue;
+        folderCounts[dir] = (folderCounts[dir] ?? 0) + 1;
+      }
+
+      final list =
+          folderCounts.entries.map((entry) {
+            final path = entry.key;
+            var name = p.basename(path);
+            if (name.isEmpty) name = path;
+            if (name.isEmpty) name = '/';
+            // WebDAV 目录名可能是百分号编码的。
+            try {
+              name = Uri.decodeComponent(name);
+            } catch (_) {}
+            return FolderInfo(id: path, name: name, count: entry.value);
+          }).toList()..sort(
+            (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
+          );
+
       _folders.value = list;
-      _isLoading.value = false;
+      _loadFailed.value = false;
+    } catch (e, stack) {
+      AppLog.instance.w('FolderBrowserPage', '读取文件夹失败', e, stack);
+      if (!mounted || request != _request) return;
+      _loadFailed.value = true;
+      if (_folders.value.isNotEmpty) {
+        AppToast.show(context, '读取文件夹失败', type: ToastType.error);
+      }
+    } finally {
+      if (mounted && request == _request) _isLoading.value = false;
     }
   }
 
@@ -125,6 +156,11 @@ class _FolderBrowserPageState extends State<FolderBrowserPage>
         backgroundColor: Colors.transparent,
         elevation: 0,
         actions: [
+          IconButton(
+            icon: const Icon(AppIcons.refresh),
+            tooltip: _refreshing.value ? '正在刷新音源' : '刷新音源',
+            onPressed: _refreshing.value || _isLoading.value ? null : _refresh,
+          ),
           if (widget.onOpenSettings != null)
             IconButton(
               icon: const Icon(AppIcons.settings),
@@ -145,55 +181,74 @@ class _FolderBrowserPageState extends State<FolderBrowserPage>
           final headerCount = hasBlocked ? 1 : 0;
           final itemCount = folders.length + headerCount;
 
-          if (itemCount == 0) {
-            return Center(child: Text(widget.emptyText));
-          }
-
-          return ListView.separated(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 160),
-            itemCount: itemCount,
-            separatorBuilder: (context, index) {
-              if (hasBlocked && index == 0) return const SizedBox.shrink();
-              return const Divider(height: 1);
-            },
-            itemBuilder: (context, index) {
-              if (hasBlocked && index == 0) {
-                return BlockedFoldersEntryCard(
-                  blockListKey: widget.blockedKey,
-                  blocked: blocked.toList(),
-                  onChanged: _loadFolders,
-                );
-              }
-
-              final folder = folders[index - headerCount];
-              return SourceTile(
-                icon: widget.folderIcon,
-                title: folder.name,
-                subtitle: '${folder.count} 首歌曲',
-                actions: [],
-                onLongPress: () {
-                  showBlockFolderSheet(
-                    context,
-                    blockListKey: widget.blockedKey,
-                    folderId: folder.id,
-                    folderName: folder.name,
-                    onBlocked: _loadFolders,
-                  );
-                },
-                onTap: () {
-                  Navigator.push(
-                    context,
-                    buildAppPageRoute(
-                      (_) => FolderSongsPage(
-                        title: folder.name,
-                        sourceId: widget.sourceId,
-                        folderPath: folder.id,
+          return RefreshIndicator(
+            onRefresh: _refresh,
+            child: itemCount == 0
+                ? CustomScrollView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    slivers: [
+                      SliverFillRemaining(
+                        hasScrollBody: false,
+                        child: Center(
+                          child: Text(
+                            _loadFailed.value ? '读取失败，请下拉重试' : widget.emptyText,
+                          ),
+                        ),
                       ),
+                    ],
+                  )
+                : ListView.separated(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: AppSpacing.pageInsets(
+                      top: AppSpacing.sm,
+                      bottom: AppPageScaffold.scrollableBottomPadding(context),
                     ),
-                  );
-                },
-              );
-            },
+                    itemCount: itemCount,
+                    separatorBuilder: (context, index) {
+                      if (hasBlocked && index == 0) {
+                        return const SizedBox.shrink();
+                      }
+                      return const Divider(height: 1);
+                    },
+                    itemBuilder: (context, index) {
+                      if (hasBlocked && index == 0) {
+                        return BlockedFoldersEntryCard(
+                          blockListKey: widget.blockedKey,
+                          blocked: blocked.toList(),
+                          onChanged: _loadFolders,
+                        );
+                      }
+
+                      final folder = folders[index - headerCount];
+                      return SourceTile(
+                        icon: widget.folderIcon,
+                        title: folder.name,
+                        subtitle: '${folder.count} 首歌曲',
+                        actions: [],
+                        onLongPress: () {
+                          showBlockFolderSheet(
+                            context,
+                            blockListKey: widget.blockedKey,
+                            folderId: folder.id,
+                            folderName: folder.name,
+                            onBlocked: _loadFolders,
+                          );
+                        },
+                        onTap: () {
+                          Navigator.push(
+                            context,
+                            buildAppPageRoute(
+                              (_) => FolderSongsPage(
+                                title: folder.name,
+                                sourceId: widget.sourceId,
+                                folderPath: folder.id,
+                              ),
+                            ),
+                          );
+                        },
+                      );
+                    },
+                  ),
           );
         },
       ),

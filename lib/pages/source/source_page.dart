@@ -318,7 +318,39 @@ class _SourcePageState extends State<SourcePage> with OwnedSignalsMixin {
     _startWebDavScan(source);
   }
 
-  Future<void> _startLocalScan(SourceItem source) async {
+  Future<void> _refreshSource(SourceItem source) async {
+    if (_isScanning(source)) {
+      _showScanDialog(source);
+      return;
+    }
+    try {
+      if (source.type == SourceType.local) {
+        await _startLocalScan(source, showDialog: false);
+      } else {
+        await _startWebDavScan(source, showDialog: false);
+      }
+    } catch (_) {
+      if (_scanRunning.remove(source.id)) {
+        _scanCancelSignals.remove(source.id);
+        if (mounted) {
+          final notifier = _notifierFor(source);
+          final progress = notifier.value;
+          notifier.value = _ScanProgress(
+            processed: progress.processed,
+            added: progress.added,
+            total: progress.total,
+            isScanning: false,
+          );
+        }
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> _startLocalScan(
+    SourceItem source, {
+    bool showDialog = true,
+  }) async {
     if (_scanRunning.contains(source.id)) {
       _showScanDialog(source);
       return;
@@ -333,7 +365,7 @@ class _SourcePageState extends State<SourcePage> with OwnedSignalsMixin {
       total: 0,
       isScanning: true,
     );
-    _showScanDialog(source);
+    if (showDialog) _showScanDialog(source);
 
     final settings = await _localService.loadSettings();
     var lastTotal = 0;
@@ -381,7 +413,10 @@ class _SourcePageState extends State<SourcePage> with OwnedSignalsMixin {
     AppToast.show(context, '成功添加 ${result.added} 首歌', type: ToastType.success);
   }
 
-  Future<void> _startWebDavScan(SourceItem sourceItem) async {
+  Future<void> _startWebDavScan(
+    SourceItem sourceItem, {
+    bool showDialog = true,
+  }) async {
     if (_scanRunning.contains(sourceItem.id)) {
       _showScanDialog(sourceItem);
       return;
@@ -413,7 +448,7 @@ class _SourcePageState extends State<SourcePage> with OwnedSignalsMixin {
       total: 0,
       isScanning: true,
     );
-    _showScanDialog(sourceItem);
+    if (showDialog) _showScanDialog(sourceItem);
 
     final result = await _webDavService
         .scan(
@@ -766,6 +801,7 @@ class _SourcePageState extends State<SourcePage> with OwnedSignalsMixin {
             sourceName: '本地音乐',
             blockedKey: 'blocked_folders',
             emptyText: '没有本地音乐文件夹',
+            onRefresh: () => _refreshSource(source),
             onOpenSettings: () async {
               await Navigator.push(
                 context,
@@ -796,6 +832,7 @@ class _SourcePageState extends State<SourcePage> with OwnedSignalsMixin {
             sourceName: source.name,
             blockedKey: 'blocked_folders_${source.id}',
             emptyText: '此源没有歌曲或文件夹',
+            onRefresh: () => _refreshSource(source),
             folderIcon: AppIcons.folderOpen,
             onOpenSettings: () => _openWebDavSetting(source),
           ),

@@ -13,6 +13,7 @@ import 'package:nagomusic/app/state/song_state.dart';
 import 'package:nagomusic/app/theme/tokens.dart';
 import 'package:nagomusic/app/utils/webdav_song_id.dart';
 import 'package:nagomusic/pages/library/folders_page.dart';
+import 'package:nagomusic/pages/source/folder_browser_page.dart';
 import 'package:nagomusic/pages/source/folder_songs_page.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:webdav_client/webdav_client.dart' as webdav;
@@ -87,6 +88,58 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     AppCacheSettings.onLimitChanged = (_) {};
   });
+
+  for (final source in ['local', 'webdav']) {
+    testWidgets('音源入口 $source 空列表、短列表下拉与顶栏刷新', (tester) async {
+      final dao = _FakeSongDao();
+      var calls = 0;
+      final gate = Completer<void>();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: source == 'local' ? ThemeData.light() : ThemeData.dark(),
+          home: FolderBrowserPage(
+            sourceId: source,
+            sourceName: source,
+            blockedKey: 'blocked_$source',
+            emptyText: '暂无文件夹',
+            songDao: dao,
+            onRefresh: () async {
+              calls++;
+              if (calls == 2) await gate.future;
+              await dao.saveSongs([
+                SongEntity(
+                  id: '$calls',
+                  title: 'track',
+                  artist: '',
+                  uri: '/Music/Book/$calls.mp3',
+                  isLocal: source == 'local',
+                  sourceId: source,
+                ),
+              ]);
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('暂无文件夹'), findsOneWidget);
+      await tester.drag(find.byType(RefreshIndicator), const Offset(0, 360));
+      await tester.pumpAndSettle();
+      expect(find.text('1 首歌曲'), findsOneWidget);
+      await tester.drag(find.byType(RefreshIndicator), const Offset(0, 360));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump();
+      expect(find.text('Book'), findsOneWidget);
+      await tester.tap(find.byTooltip('正在刷新音源'));
+      expect(calls, 2);
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('2 首歌曲'), findsOneWidget);
+      await tester.tap(find.byTooltip('刷新音源'));
+      await tester.pumpAndSettle();
+      expect(find.text('3 首歌曲'), findsOneWidget);
+    });
+  }
 
   group('FolderSongsPage refresh UI', () {
     test(
