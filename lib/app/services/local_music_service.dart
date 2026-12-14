@@ -557,7 +557,7 @@ class LocalMusicService {
         const ThumbnailSize(320, 320),
       );
       if (bytes == null || bytes.isEmpty) return null;
-      return ArtworkCacheHelper.cacheCompressedArtwork(
+      return await ArtworkCacheHelper.cacheCompressedArtwork(
         bytes: bytes,
         key: 'asset:$assetId:$fileModifiedMs',
         quality: 86,

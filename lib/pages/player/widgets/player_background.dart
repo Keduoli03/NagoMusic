@@ -298,7 +298,7 @@ class _PlayerBackgroundState extends State<PlayerBackground> {
   Future<Color?> _computeDominantColor(String coverPath) async {
     try {
       final bytes = await File(coverPath).readAsBytes();
-      return averageImageColor(bytes);
+      return await averageImageColor(bytes);
     } catch (_) {
       return null;
     }
@@ -346,7 +346,7 @@ Future<Color?> averageImageColor(Uint8List bytes) async {
 Future<Color?> dominantColorFromAsset(String assetPath) async {
   try {
     final data = await rootBundle.load(assetPath);
-    return averageImageColor(data.buffer.asUint8List());
+    return await averageImageColor(data.buffer.asUint8List());
   } catch (_) {
     return null;
   }

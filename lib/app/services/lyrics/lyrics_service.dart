@@ -279,7 +279,7 @@ class LyricsService {
         _onlineLyricsMisses.add(song.id);
         return null;
       }
-      return _repo.loadCachedLrc(song.id);
+      return await _repo.loadCachedLrc(song.id);
     } catch (e, s) {
       // 网络不通 / 接口挂了 —— 和「这首没歌词」在界面上是同一个结果，不该弹错误。
       AppLog.instance.w(_logTag, '在线歌词匹配失败 song=${song.title}', e, s);

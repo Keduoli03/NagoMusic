@@ -18,6 +18,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: '3.47.9'
       - run: sudo apt-get update && sudo apt-get install -y ripgrep
       - run: flutter pub get
       - run: flutter analyze --no-pub lib test
