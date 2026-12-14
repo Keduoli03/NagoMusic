@@ -220,6 +220,8 @@ void main() {
             requestedPath = path;
             return [
               webdav.File(path: '/Music/精选/SubDir', isDir: true),
+              webdav.File(path: '/Music/精选/SubDir/03.mp3', isDir: false),
+              webdav.File(path: '/Music/精选2/04.mp3', isDir: false),
               webdav.File(path: '/Music/精选/cover.jpg', isDir: false),
               webdav.File(path: '/Music/精选/01.mp3', isDir: false),
               webdav.File(path: '/Music/精选/02_一路生花.mp3', isDir: false),
@@ -263,6 +265,7 @@ void main() {
         );
         final inserted = fakeDao.upsertBatches.single.single;
         expect(inserted.id, newId);
+        expect(result.addedIds, {newId});
         expect(inserted.title, '02_一路生花');
         expect(
           inserted.uri,

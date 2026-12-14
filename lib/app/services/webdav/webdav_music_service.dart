@@ -39,6 +39,7 @@ class WebDavDirectory {
 
 /// Result of scanning a single WebDAV folder (PROPFIND depth 1).
 class WebDavFolderScanResult {
+  final Set<String> addedIds;
   final int processed;
   final int added;
 
@@ -52,6 +53,7 @@ class WebDavFolderScanResult {
     required this.processed,
     required this.added,
     this.folderUri,
+    this.addedIds = const {},
   });
 }
 
@@ -602,12 +604,22 @@ class WebDavMusicService {
     final seenFiles = <String>{};
     final collected = <SongEntity>[];
     String? resolvedFolderUri;
+    // Some servers include descendants even for a depth-one listing.
+    final directory = Uri.parse(_normalizeWebDavHref(davPath, endpoint));
+    final parentPath = _normalizeWebDavPath(directory.path);
 
     for (final entry in entries) {
       if ((entry.isDir ?? false) == true) continue;
       final href = _normalizeWebDavHref(entry.path ?? '', endpoint);
       if (!_isAudioFile(href)) continue;
 
+      final file = Uri.tryParse(href);
+      if (file == null ||
+          !file.hasAuthority ||
+          file.origin != directory.origin ||
+          p.posix.dirname(file.path) != parentPath) {
+        continue;
+      }
       final song = _collectTrack(href, source, headersJson, seenFiles);
       if (song == null) continue;
       resolvedFolderUri ??= p.dirname(song.uri!).replaceAll('\\', '/');
@@ -671,6 +683,7 @@ class WebDavMusicService {
     return WebDavFolderScanResult(
       processed: collected.length,
       added: enrichedNew.length,
+      addedIds: {for (final song in enrichedNew) song.id},
       folderUri: resolvedFolderUri,
     );
   }

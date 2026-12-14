@@ -1,5 +1,7 @@
 # AGENTS.md
 
+UI 规范更新日期：2026-12-14
+
 设置滑动条规范（2026-12-12）
 
 - `LabeledSlider` 必须给轨道传递撑满可用宽度的紧约束。回归测试检查实际绘制宽度和两端拖动，不能仅断言滑块组件存在。
@@ -252,6 +254,10 @@ AppLog.instance.e(tag, message, [error, stack]); // 错误：永远记录 + 立�
 - 回归测试在 `test/app_page_scaffold_inset_test.dart`，改动这块前先跑它。
 
 ### UI and Theming
+
+- `AppTopBar` 子页面返回区默认使用 `AppIconSize.tapTarget`，标题与返回区之间使用 `AppSpacing.xs`。自定义搜索框可显式指定间距。
+- `MediaListHeader` 仅在提供双击功能时传入 `onConfigurePlay`，避免空回调延迟单击。`PlaybackModeButton` 使用 `AppIconSize.tapTarget` 保证最小热区，长文本在排序和多选入口之前截断。
+- 文件夹刷新期间保持缓存列表可用，下拉和顶栏共用刷新状态。仅标记最近一次成功刷新实际新增的音频，使用 `MediaListTile.titleBadge` 与主题配色。
 
 图标约定（2026-12-08）
 

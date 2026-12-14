@@ -5,6 +5,7 @@ import 'package:flutter_miuix/miuix.dart';
 
 import '../../../app/theme/app_colors.dart';
 import '../../../app/theme/app_icons.dart';
+import '../../../app/theme/app_spacing.dart';
 
 /// 全 App 统一顶栏（Miuix 风格返回键 + 透明/实底自适应）。
 class AppTopBar extends StatelessWidget implements PreferredSizeWidget {
@@ -122,12 +123,16 @@ class AppTopBar extends StatelessWidget implements PreferredSizeWidget {
                 )
               : null),
       leading: effectiveLeading,
-      leadingWidth: leadingWidth,
+      leadingWidth: leadingWidth ?? AppIconSize.tapTarget,
       actions: actions,
       centerTitle: centerTitle ?? false,
       titleSpacing:
           titleSpacing ??
-          (effectiveLeading == null && !showBackButton ? 20 : null),
+          (effectiveLeading != null
+              ? AppSpacing.xs
+              : showBackButton
+              ? null
+              : AppSpacing.lg + AppSpacing.xs),
       automaticallyImplyLeading: false,
       backgroundColor: backgroundColor ?? Colors.transparent,
       foregroundColor: fg,

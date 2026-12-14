@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
-import 'package:nagomusic/app/theme/app_icons.dart';
+
+import '../../app/theme/app_icon_size.dart';
+import '../../app/theme/tokens.dart';
 
 class PlaybackModeButton extends StatelessWidget {
   final bool isSequential;
@@ -23,18 +25,23 @@ class PlaybackModeButton extends StatelessWidget {
       onTap: onPlay,
       onDoubleTap: onDoubleTap,
       onLongPress: onToggleMode,
-      borderRadius: BorderRadius.circular(20),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+      borderRadius: AppRadii.rPill,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: AppIconSize.tapTarget),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(isSequential ? AppIcons.playlist : AppIcons.shuffle, size: 20),
-            const SizedBox(width: 4),
-            Text(
-              '${isSequential ? '顺序播放' : '随机播放'} ($count)',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+            Icon(
+              isSequential ? AppIcons.playlist : AppIcons.shuffle,
+              size: AppIconSize.row,
+            ),
+            const SizedBox(width: AppSpacing.xs),
+            Flexible(
+              child: Text(
+                '${isSequential ? '顺序播放' : '随机播放'} ($count)',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
           ],
         ),
